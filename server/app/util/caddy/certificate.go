@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"net/http/httptrace"
 	"net/mail"
 	baiduDNS "server/app/util/caddy/dns/baidu"
@@ -29,24 +28,6 @@ const (
 	CertificateRequestTimeout    = 30 * time.Second
 	certificateValidationTimeout = 3 * time.Second
 )
-
-// 目录 GET 可安全重试；缩短建连等待，避免一条坏连接耗尽整个签发时限。
-// 复用连接和 acmez 的目录缓存，不改变后续签发请求的超时配置。
-var certificateDirectoryClient = &http.Client{
-	Timeout: 12 * time.Second,
-	Transport: &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   5 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		ForceAttemptHTTP2:     true,
-		TLSHandshakeTimeout:   8 * time.Second,
-		ResponseHeaderTimeout: 8 * time.Second,
-		IdleConnTimeout:       90 * time.Second,
-		MaxIdleConns:          10,
-	},
-}
 
 func (m *Manager) obtainCertificate(ctx context.Context, request CertificateRequest, renew bool) (certificate *Certificate, err error) {
 	operation := "申请"
@@ -165,13 +146,18 @@ func (m *Manager) obtainCertificate(ctx context.Context, request CertificateRequ
 			if event != "cert_obtaining" {
 				return nil
 			}
-			// 决定实际签发后才预取目录，共用签发时限，不重试创建订单。
-			client := &acme.Client{
-				Directory:  caURL,
-				HTTPClient: certificateDirectoryClient,
-				UserAgent:  "sinking-panel",
-			}
-			if _, err := client.GetDirectory(ctx); err != nil {
+			// acmez 与签发器共享目录缓存。首次读取卡住时，给签发器留出时间换连接下单。
+			directoryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			client := acme.Client{Directory: caURL, UserAgent: "sinking-panel"}
+			if _, err := client.GetDirectory(directoryCtx); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if directoryCtx.Err() == context.DeadlineExceeded {
+					logger.Warn("ACME directory request timed out, retrying with issuer connection", zap.String("ca", caURL))
+					return nil
+				}
 				return fmt.Errorf("获取 ACME 服务目录失败（%s）: %w", caURL, err)
 			}
 			return nil
