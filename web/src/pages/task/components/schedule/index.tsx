@@ -90,8 +90,17 @@ const useStyles = createStyles(({css, token}: any, props: any = {}) => {
         }
 
         @container task-schedule (max-width: 360px) {
-            grid-template-columns: minmax(0, 1fr);
-            align-items: stretch;
+            --schedule-number-width: 58px;
+            --schedule-minute-width: 54px;
+            --schedule-time-width: 96px;
+            --schedule-weekday-width: 74px;
+            grid-template-columns: 88px minmax(0, 1fr);
+            gap: 6px;
+            align-items: start;
+
+            .cycle-prefix {
+                display: none;
+            }
         }
     `,
     inlineControl: css`
@@ -105,6 +114,12 @@ const useStyles = createStyles(({css, token}: any, props: any = {}) => {
 
         > span {
             flex: none;
+        }
+
+        .schedule-unit {
+            display: inline-flex;
+            align-items: center;
+            gap: inherit;
         }
 
         @container task-schedule (max-width: 480px) {
@@ -136,7 +151,6 @@ const useStyles = createStyles(({css, token}: any, props: any = {}) => {
             font-size: ${compact ? 11 : 12}px;
             line-height: 20px;
             white-space: nowrap;
-            text-overflow: ellipsis;
         }
 
         .schedule-description .anticon {
@@ -147,6 +161,7 @@ const useStyles = createStyles(({css, token}: any, props: any = {}) => {
 
         .schedule-expression.ant-typography {
             min-width: 0;
+            max-width: 56%;
             flex: 0 1 auto;
             margin: 0;
             padding-inline-start: ${compact ? 10 : 12}px;
@@ -159,10 +174,10 @@ const useStyles = createStyles(({css, token}: any, props: any = {}) => {
             font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
             font-size: ${compact ? 11 : 12}px;
             line-height: 20px;
-            text-overflow: ellipsis;
             white-space: nowrap;
         }
 
+        .schedule-description .description-value,
         .schedule-expression .expression-value {
             min-width: 0;
             overflow: hidden;
@@ -183,13 +198,10 @@ const useStyles = createStyles(({css, token}: any, props: any = {}) => {
         }
 
         @container task-schedule (max-width: 360px) {
-            flex-direction: column;
-            align-items: stretch;
-            gap: 2px;
+            gap: 6px;
 
             .schedule-expression.ant-typography {
-                padding-inline-start: 0;
-                border-inline-start: 0;
+                padding-inline-start: 6px;
             }
         }
 
@@ -275,28 +287,32 @@ const Schedule = forwardRef<HTMLDivElement, any>(({value, onChange}, ref):any =>
                     )}
                     {mode === "hour" && (
                         <div className={styles.inlineControl}>
-                            <span>每</span>
-                            <InputNumber
-                                className="schedule-number"
-                                min={1}
-                                max={23}
-                                value={schedule.interval || 1}
-                                onChange={(interval) => emit(`0 ${schedule.minute || 0} */${interval || 1} * * *`)}
-                            />
-                            <span>小时</span>
-                            <InputNumber
-                                className="schedule-minute"
-                                min={0}
-                                max={59}
-                                value={schedule.minute || 0}
-                                onChange={(minute) => emit(`0 ${minute || 0} */${schedule.interval || 1} * * *`)}
-                            />
-                            <span>分钟</span>
+                            <div className="schedule-unit">
+                                <span>每</span>
+                                <InputNumber
+                                    className="schedule-number"
+                                    min={1}
+                                    max={23}
+                                    value={schedule.interval || 1}
+                                    onChange={(interval) => emit(`0 ${schedule.minute || 0} */${interval || 1} * * *`)}
+                                />
+                                <span>小时</span>
+                            </div>
+                            <div className="schedule-unit">
+                                <InputNumber
+                                    className="schedule-minute"
+                                    min={0}
+                                    max={59}
+                                    value={schedule.minute || 0}
+                                    onChange={(minute) => emit(`0 ${minute || 0} */${schedule.interval || 1} * * *`)}
+                                />
+                                <span>分钟</span>
+                            </div>
                         </div>
                     )}
                     {mode === "day" && (
                         <div className={styles.inlineControl}>
-                            <span>每天</span>
+                            <span className="cycle-prefix">每天</span>
                             <TimePicker
                                 className="schedule-time"
                                 value={timeValue}
@@ -309,7 +325,7 @@ const Schedule = forwardRef<HTMLDivElement, any>(({value, onChange}, ref):any =>
                     )}
                     {mode === "week" && (
                         <div className={styles.inlineControl}>
-                            <span>每周</span>
+                            <span className="cycle-prefix">每周</span>
                             <Select
                                 className="schedule-weekday"
                                 value={schedule.weekday ?? 1}
@@ -328,15 +344,17 @@ const Schedule = forwardRef<HTMLDivElement, any>(({value, onChange}, ref):any =>
                     )}
                     {mode === "month" && (
                         <div className={styles.inlineControl}>
-                            <span>每月</span>
-                            <InputNumber
-                                className="schedule-number"
-                                min={1}
-                                max={31}
-                                value={schedule.day || 1}
-                                onChange={(day) => emit(`0 ${schedule.minute || 0} ${schedule.hour || 0} ${day || 1} * *`)}
-                            />
-                            <span>日</span>
+                            <div className="schedule-unit">
+                                <span className="cycle-prefix">每月</span>
+                                <InputNumber
+                                    className="schedule-number"
+                                    min={1}
+                                    max={31}
+                                    value={schedule.day || 1}
+                                    onChange={(day) => emit(`0 ${schedule.minute || 0} ${schedule.hour || 0} ${day || 1} * *`)}
+                                />
+                                <span>日</span>
+                            </div>
                             <TimePicker
                                 className="schedule-time"
                                 value={timeValue}
@@ -359,10 +377,10 @@ const Schedule = forwardRef<HTMLDivElement, any>(({value, onChange}, ref):any =>
             <div className={styles.preview}>
                 <Typography.Text type="secondary" className="schedule-description">
                     <Icon type="ClockCircleOutlined"/>
-                    {description}
+                    <span className="description-value" title={description}>{description}</span>
                 </Typography.Text>
                 <Typography.Text type="secondary" className="schedule-expression" copyable={{text: String(value || "")}}>
-                    <span className="expression-value">{String(value || "-")}</span>
+                    <span className="expression-value" title={value}>{String(value || "-")}</span>
                 </Typography.Text>
             </div>
         </div>

@@ -66,7 +66,9 @@ export default (): React.ReactNode => {
             key: "title",
             width: 150,
             render: (value: string) => (
-                <Tooltip title={value || "-"}><span className="log-text">{value || "-"}</span></Tooltip>
+                <Tooltip title={value || "-"} classNames={{container: styles.logTooltip}}>
+                    <span className="log-text">{value || "-"}</span>
+                </Tooltip>
             ),
         },
         {
@@ -75,7 +77,9 @@ export default (): React.ReactNode => {
             key: "content",
             width: 260,
             render: (value: string) => (
-                <Tooltip title={value || "-"}><span className="log-text">{value || "-"}</span></Tooltip>
+                <Tooltip title={value || "-"} classNames={{container: styles.logTooltip}}>
+                    <span className="log-text">{value || "-"}</span>
+                </Tooltip>
             ),
         },
         {
@@ -88,7 +92,7 @@ export default (): React.ReactNode => {
                 <span className="log-time">{value || "-"}</span>
             ),
         },
-    ], [typeData]);
+    ], [typeData, styles.logTooltip]);
 
     const submit = async (values: { day: number }) => {
         if (submittingRef.current) return;

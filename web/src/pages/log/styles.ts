@@ -1,8 +1,23 @@
 import {createStyles} from "antd-style";
 
 const useStyles = createStyles(({css, token}: any) => ({
+    logTooltip: css`
+        font-size: ${token.fontSizeSM + 1}px;
+        -webkit-text-size-adjust: 100%;
+        text-size-adjust: 100%;
+    `,
     logTable: css`
         min-width: 0;
+
+        .ant-table {
+            -webkit-text-size-adjust: 100%;
+            text-size-adjust: 100%;
+        }
+
+        .log-type,
+        .log-text {
+            font-size: ${token.fontSizeSM + 1}px;
+        }
 
         .log-copy {
             display: block;

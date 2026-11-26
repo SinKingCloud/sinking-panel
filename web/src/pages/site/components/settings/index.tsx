@@ -260,6 +260,20 @@ const useStyles = createStyles(({css, token}: any, props: any = {}) => ({
             padding-top: ${props?.compact ? 10 : 12}px;
         }
 
+        @media (max-width: 760px) {
+            .ant-modal-container {
+                height: auto;
+                min-height: 0;
+            }
+
+            .ant-modal-container, .ant-modal-body {
+                display: block;
+            }
+
+            .ant-modal-container, .ant-modal-body, .ant-modal-body > div {
+                overflow: visible;
+            }
+        }
     `,
     layout: css`
         box-sizing: border-box;
@@ -275,7 +289,8 @@ const useStyles = createStyles(({css, token}: any, props: any = {}) => ({
 
         @media (max-width: 760px) {
             grid-template-columns: minmax(0, 1fr);
-            grid-template-rows: auto minmax(0, 1fr);
+            grid-template-rows: auto auto;
+            overflow: visible;
         }
     `,
     navigation: css`
@@ -385,7 +400,6 @@ const useStyles = createStyles(({css, token}: any, props: any = {}) => ({
                 overscroll-behavior-inline: contain;
                 scrollbar-width: none;
                 -webkit-overflow-scrolling: touch;
-                touch-action: pan-x;
             }
 
             .navigation-scroll::-webkit-scrollbar { display: none; }
@@ -463,9 +477,9 @@ const useStyles = createStyles(({css, token}: any, props: any = {}) => ({
         }
 
         @media (max-width: 760px) {
-            min-height: 0;
-            height: auto;
             padding: ${props?.compact ? "12px 12px 16px" : "15px 12px 18px"};
+            overflow: visible;
+            touch-action: auto;
         }
     `,
     contentInner: css`
