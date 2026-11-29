@@ -37,6 +37,7 @@ OSS 厂商实现：[阿里](oss/aliyun/README.md)、[腾讯](oss/tencent/README.
 
 | 工具 | 适用场景 | 使用入口 |
 | --- | --- | --- |
+| `ai` | 模型对话、流式回复、会话持久化与上下文扩展 | [详细说明](ai/README.md) |
 | `context` | 面板 HTTP 控制器上下文、参数绑定、响应和用户信息 | [详细说明](context/README.md) |
 | `captcha` | 图片及滑块验证码生成和验证 | [详细说明](captcha/README.md) |
 | `jwt` | 面板现有令牌生成、解析和校验约定 | [详细说明](jwt/README.md) |
