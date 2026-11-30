@@ -173,6 +173,7 @@ const FileTerminal = ({path, open, onClose}: any) => {
                     showConnect={false}
                     showClear
                     showReconnect
+                    confirmReconnect
                     showFullscreen
                     showClose
                     onClose={onClose}

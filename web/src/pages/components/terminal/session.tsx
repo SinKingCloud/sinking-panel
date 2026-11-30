@@ -31,6 +31,7 @@ export interface TerminalProps {
     showStatus?: boolean;
     showClear?: boolean;
     showReconnect?: boolean;
+    confirmReconnect?: boolean;
     showConnect?: boolean; // 根据连接状态显示连接或断开。
     showFullscreen?: boolean;
     showClose?: boolean;
@@ -59,7 +60,7 @@ const TerminalSession = forwardRef<TerminalRef, TerminalProps>(({
     path, params, binaryControl = false, acknowledge = false, title = "终端", endpoint,
     active = true, loading = false, disabledReason, disabledIcon = "SettingOutlined", resetKey = 0, compact = false,
     styles: customStyles, showHeader = true, floatingToolbar = false, toolbarContainer, showStatus = true, showClear = true,
-    showReconnect = false, showConnect = true, showFullscreen = true, autoConnect = false,
+    showReconnect = false, confirmReconnect = false, showConnect = true, showFullscreen = true, autoConnect = false,
     terminalBackground, terminalAccent, errorAction, onStatusChange, onClose, showClose = Boolean(onClose),
 }, ref) => {
     const {message, modal} = App.useApp();
@@ -260,7 +261,25 @@ const TerminalSession = forwardRef<TerminalRef, TerminalProps>(({
     const connectionLabel = canDisconnect ? "断开连接" : disabledReason || "连接终端";
     const actions = [
         {key: "clear", visible: showClear, title: "清理", icon: "ClearOutlined", onClick: () => terminalRef.current?.clear()},
-        {key: "reconnect", visible: showReconnect, title: "重连", icon: "ReloadOutlined", disabled: loading || Boolean(disabledReason), onClick: () => connect(true)},
+        {key: "reconnect", visible: showReconnect, title: "重连", icon: "ReloadOutlined", disabled: loading || Boolean(disabledReason), onClick: () => {
+            if (!confirmReconnect) {
+                connect(true);
+                return;
+            }
+            modal.confirm({
+                title: "重新连接",
+                content: canDisconnect ? "重连会断开当前终端会话，确定继续吗？" : "确定重新连接终端吗？",
+                okText: "重连",
+                cancelText: "取消",
+                mask: {closable: true},
+                getContainer: fullscreen ? screenRef.current || document.body : document.body,
+                onOk: () => {
+                    if (mountedRef.current && optionsRef.current.active && optionsRef.current.connectionKey === connectionKey) {
+                        connect(true);
+                    }
+                },
+            });
+        }},
         {key: "connect", visible: showConnect, title: connectionLabel, icon: canDisconnect ? "DisconnectOutlined" : "LinkOutlined", disabled: !canDisconnect && (loading || Boolean(disabledReason)), onClick: () => {
             if (!canDisconnect) {
                 connect();
