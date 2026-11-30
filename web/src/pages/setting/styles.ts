@@ -160,9 +160,10 @@ export default createStyles(({css, token, isDarkMode}: any, props: any = {}) => 
             }
         `,
         settingsMain: css`
+            --settings-content-padding: ${compact ? 6 : 10}px;
             width: 100%;
             height: 100%;
-            padding: ${compact ? 8 : 12}px;
+            padding: var(--settings-content-padding);
             display: flex;
             box-sizing: border-box;
 
@@ -175,13 +176,17 @@ export default createStyles(({css, token, isDarkMode}: any, props: any = {}) => 
             }
 
             @container setting-workspace (max-width: 760px) {
+                --settings-content-padding: ${compact ? 4 : 6}px;
+                --settings-section-padding: 10px;
                 flex-direction: column;
-                padding: ${compact ? 6 : 8}px;
+                padding-block-start: calc(var(--settings-content-padding) + var(--settings-section-padding));
             }
         `,
         leftMenu: css`
             width: 224px;
             flex: none;
+            box-sizing: border-box;
+            padding-inline-end: var(--settings-content-padding);
 
             .ant-menu-item {
                 border-radius: ${token.borderRadius}px;
@@ -191,6 +196,7 @@ export default createStyles(({css, token, isDarkMode}: any, props: any = {}) => 
 
             @container setting-workspace (max-width: 760px) {
                 width: 100%;
+                padding-inline-end: 0;
                 margin-bottom: 10px;
                 overflow: hidden;
                 border: none;
@@ -263,14 +269,12 @@ export default createStyles(({css, token, isDarkMode}: any, props: any = {}) => 
         right: css`
             min-width: 0;
             flex: 1;
-            margin-left: 1px;
             padding: 8px 40px;
-            border-left: 1px solid ${token.colorSplit};
+            border-inline-start: 1px solid ${token.colorSplit};
 
             @container setting-workspace (max-width: 760px) {
-                margin-left: 0;
-                padding: 10px;
-                border-left: none;
+                padding: var(--settings-section-padding);
+                border-inline-start: none;
             }
         `,
         title: css`
