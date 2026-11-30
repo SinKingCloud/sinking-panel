@@ -162,7 +162,7 @@ export default createStyles(({css, token, isDarkMode}: any, props: any = {}) => 
         settingsMain: css`
             width: 100%;
             height: 100%;
-            padding: ${token.paddingLG}px;
+            padding: ${compact ? 8 : 12}px;
             display: flex;
             box-sizing: border-box;
 
@@ -176,7 +176,7 @@ export default createStyles(({css, token, isDarkMode}: any, props: any = {}) => 
 
             @container setting-workspace (max-width: 760px) {
                 flex-direction: column;
-                padding: ${compact ? 10 : 12}px;
+                padding: ${compact ? 6 : 8}px;
             }
         `,
         leftMenu: css`
