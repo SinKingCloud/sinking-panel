@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useState} from "react";
 import {Button, Empty, Input, Spin, Tooltip} from "antd";
-import {Icon} from "sinking-antd";
+import {Icon, Title} from "sinking-antd";
 import ActionDropdown from "@/pages/components/ui/action-dropdown";
 
 const renderBatchSize = 80;
@@ -132,35 +132,41 @@ const Sidebar = ({
     return (
         <aside className={`${styles.serverPane} ${collapsed ? "collapsed" : ""}`} aria-label="终端列表">
             <header className={styles.panelToolbar}>
-                <Input
-                    className="panel-search"
-                    variant="filled"
-                    allowClear
-                    value={keyword}
-                    aria-label="搜索终端"
-                    prefix={<Icon type="SearchOutlined"/>}
-                    placeholder="搜索终端"
-                    onChange={(event) => onKeywordChange(event.target.value)}/>
-                <Button
-                    className="panel-tool"
-                    color="default"
-                    variant="filled"
-                    disabled={loading}
-                    aria-label="刷新终端列表"
-                    icon={<Icon type="ReloadOutlined"/>}
-                    onClick={onReload}/>
-                <Button
-                    className="collapse-trigger"
-                    color="default"
-                    variant="filled"
-                    aria-label={collapsed ? "展开终端列表" : "收起终端列表"}
-                    aria-controls="terminal-server-panel"
-                    aria-expanded={!collapsed}
-                    icon={<Icon type={collapsed ? "MenuUnfoldOutlined" : "MenuFoldOutlined"}/>}
-                    onClick={() => {
-                        if (!collapsed) onKeywordChange("");
-                        onCollapsedChange(!collapsed);
-                    }}/>
+                <div className="panel-heading">
+                    <div className="panel-title"><Title size="small"><h2>终端列表</h2></Title></div>
+                    <Button
+                        className="collapse-trigger"
+                        color="default"
+                        variant="filled"
+                        title={collapsed ? "展开终端列表" : "收起终端列表"}
+                        aria-label={collapsed ? "展开终端列表" : "收起终端列表"}
+                        aria-controls="terminal-server-panel"
+                        aria-expanded={!collapsed}
+                        icon={<Icon type={collapsed ? "MenuUnfoldOutlined" : "MenuFoldOutlined"}/>}
+                        onClick={() => {
+                            if (!collapsed) onKeywordChange("");
+                            onCollapsedChange(!collapsed);
+                        }}/>
+                </div>
+                <div className="panel-tools">
+                    <Input
+                        className="panel-search"
+                        variant="filled"
+                        allowClear
+                        value={keyword}
+                        aria-label="搜索终端"
+                        prefix={<Icon type="SearchOutlined"/>}
+                        placeholder="搜索终端"
+                        onChange={(event) => onKeywordChange(event.target.value)}/>
+                    <Button
+                        className="panel-refresh"
+                        color="default"
+                        variant="filled"
+                        disabled={loading}
+                        aria-label="刷新终端列表"
+                        icon={<Icon type="ReloadOutlined"/>}
+                        onClick={onReload}/>
+                </div>
             </header>
             <div id="terminal-server-panel" className={styles.serverListArea} aria-busy={loading}>
                 <div className={styles.serverList} onScroll={loadVisibleItems}>

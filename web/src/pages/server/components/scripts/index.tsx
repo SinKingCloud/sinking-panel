@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {App, Button, Empty, Input, Spin, Tooltip} from "antd";
-import {Icon} from "sinking-antd";
+import {Icon, Title} from "sinking-antd";
 import Dropdown from "@/pages/components/ui/stable-dropdown";
 import ActionDropdown from "@/pages/components/ui/action-dropdown";
 import TypeManager from "@/pages/components/type-manager";
@@ -12,6 +12,7 @@ import useScripts from "../../hooks/scripts";
 import ScriptForm from "../script-form";
 
 const manageTypeKey = "__manage_script_types__";
+const allTypesLabel = "全部分类";
 
 const fallbackCopyText = (value: string) => {
     const activeElement = document.activeElement as HTMLElement | null;
@@ -59,16 +60,13 @@ const Scripts = ({styles, collapsed, connected, selectedId, onCollapsedChange, o
     const typeMap = useMemo(() => Object.fromEntries(
         typeItems.map((item) => [String(item.id), item.name]),
     ), [typeItems]);
-    const typeOptions = useMemo(() => [
-        {label: "全部分类", value: "0"},
-        ...typeItems.map((item) => ({label: item.name, value: String(item.id)})),
-    ], [typeItems]);
     const typeMenuItems = useMemo(() => [
-        ...typeOptions.map((item) => ({key: item.value, label: item.label})),
+        {key: "0", label: allTypesLabel},
+        ...typeItems.map((item) => ({key: String(item.id), label: item.name})),
         {type: "divider" as const},
         {key: manageTypeKey, label: "分类管理", icon: <Icon type="SettingOutlined"/>},
-    ], [typeOptions]);
-    const activeTypeName = typeOptions.find((item) => item.value === list.typeId)?.label || "全部分类";
+    ], [typeItems]);
+    const activeTypeName = typeMap[list.typeId] || allTypesLabel;
 
     const handleTypesChange = useCallback((items: any[]) => {
         typeRequestRef.current += 1;
@@ -280,48 +278,58 @@ const Scripts = ({styles, collapsed, connected, selectedId, onCollapsedChange, o
         <>
             <aside className={`${styles.scriptPane} ${collapsed ? "collapsed" : ""}`} aria-label="常用脚本">
                 <header className={styles.panelToolbar}>
-                    <Input
-                        className="panel-search"
-                        variant="filled"
-                        value={list.keyword}
-                        allowClear
-                        aria-label="搜索常用脚本"
-                        prefix={<Icon type="SearchOutlined"/>}
-                        placeholder="搜索名称或内容"
-                        onChange={(event) => list.setKeyword(event.target.value)}/>
-                    <Dropdown
-                        classNames={{root: styles.scriptDropdown}}
-                        trigger={["click"]}
-                        placement="bottomRight"
-                        menu={{
-                            selectable: true,
-                            selectedKeys: [list.typeId],
-                            items: typeMenuItems,
-                            onClick: ({key}) => {
-                                if (key === manageTypeKey) {
-                                    typeManagerRef.current?.open();
-                                    return;
-                                }
-                                list.setTypeId(key);
-                            },
-                        }}>
+                    <div className="panel-heading">
+                        <div className="panel-title"><Title size="small"><h2>常用脚本</h2></Title></div>
                         <Button
-                            className={`panel-tool${list.typeId !== "0" ? " filter-active" : ""}`}
+                            className="collapse-trigger"
                             color="default"
                             variant="filled"
-                            title={activeTypeName}
-                            aria-label={`筛选脚本分类，当前${activeTypeName}`}
-                            icon={<Icon type="FilterOutlined"/>}/>
-                    </Dropdown>
-                    <Button
-                        className="collapse-trigger"
-                        color="default"
-                        variant="filled"
-                        aria-label={collapsed ? "展开常用脚本" : "收起常用脚本"}
-                        aria-controls="terminal-script-panel"
-                        aria-expanded={!collapsed}
-                        icon={<Icon type={collapsed ? "MenuFoldOutlined" : "MenuUnfoldOutlined"}/>}
-                        onClick={() => onCollapsedChange(!collapsed)}/>
+                            title={collapsed ? "展开常用脚本" : "收起常用脚本"}
+                            aria-label={collapsed ? "展开常用脚本" : "收起常用脚本"}
+                            aria-controls="terminal-script-panel"
+                            aria-expanded={!collapsed}
+                            icon={<Icon type={collapsed ? "MenuFoldOutlined" : "MenuUnfoldOutlined"}/>}
+                            onClick={() => onCollapsedChange(!collapsed)}/>
+                    </div>
+                    <div className="panel-tools">
+                        <Input
+                            className="panel-search"
+                            variant="filled"
+                            value={list.keyword}
+                            allowClear
+                            aria-label="搜索常用脚本"
+                            prefix={<Icon type="SearchOutlined"/>}
+                            placeholder="搜索名称或内容"
+                            onChange={(event) => list.setKeyword(event.target.value)}/>
+                        <Dropdown
+                            autoFocus
+                            classNames={{root: styles.scriptDropdown}}
+                            trigger={["click"]}
+                            placement="bottomRight"
+                            menu={{
+                                selectable: true,
+                                selectedKeys: [list.typeId],
+                                items: typeMenuItems,
+                                onClick: ({key}) => {
+                                    if (key === manageTypeKey) {
+                                        typeManagerRef.current?.open();
+                                        return;
+                                    }
+                                    list.setTypeId(key);
+                                },
+                            }}>
+                            <Button
+                                className={`panel-category${list.typeId !== "0" ? " filter-active" : ""}`}
+                                color="default"
+                                variant="filled"
+                                title={activeTypeName}
+                                aria-haspopup="menu"
+                                aria-label={`筛选脚本分类，当前${activeTypeName}`}>
+                                <span className="category-label">{activeTypeName}</span>
+                                <Icon className="category-arrow" type="DownOutlined"/>
+                            </Button>
+                        </Dropdown>
+                    </div>
                 </header>
 
                 <div id="terminal-script-panel" className={styles.scriptBody}>

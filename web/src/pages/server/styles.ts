@@ -7,8 +7,8 @@ const useStyles = createStyles(({css, token, isDarkMode}: any, props: any = {}) 
     const terminalBackground = props?.terminalBackground || (dark ? "rgb(15, 15, 15)" : "#000000");
     const sidebarWidth = compact ? 254 : 269;
     const collapsedWidth = compact ? 42 : 46;
-    const panelToolbarHeight = compact ? 46 : 50;
     const panelControlSize = compact ? 30 : 34;
+    const panelToggleSize = compact ? 28 : 32;
 
     return {
         page: css`
@@ -47,7 +47,7 @@ const useStyles = createStyles(({css, token, isDarkMode}: any, props: any = {}) 
             --terminal-sidebar-width: ${sidebarWidth}px;
             flex: 1;
             min-width: 0;
-            min-height: 320px;
+            min-height: 500px;
             display: grid;
             grid-template-columns: var(--terminal-sidebar-width) minmax(0, 1fr) var(--terminal-sidebar-width);
             grid-template-rows: minmax(0, 1fr);
@@ -153,11 +153,40 @@ const useStyles = createStyles(({css, token, isDarkMode}: any, props: any = {}) 
         panelToolbar: css`
             min-width: 0;
             display: flex;
-            flex: 0 0 ${panelToolbarHeight}px;
-            align-items: center;
-            gap: 5px;
-            padding-inline: 8px;
+            flex: none;
+            flex-direction: column;
+            gap: ${compact ? 6 : 7}px;
+            padding: ${compact ? "8px 10px 9px" : "9px 11px 10px"};
             box-sizing: border-box;
+
+            .panel-heading,
+            .panel-tools {
+                display: flex;
+                min-width: 0;
+                align-items: center;
+                gap: 5px;
+            }
+
+            .panel-heading {
+                height: ${panelToggleSize + 4}px;
+                justify-content: flex-end;
+                gap: 8px;
+            }
+
+            .panel-title {
+                flex: 1;
+                min-width: 0;
+                overflow: hidden;
+
+                h2 {
+                    margin: 0;
+                    color: ${token.colorTextHeading};
+                    font-size: 14px;
+                    font-weight: 600;
+                    line-height: 22px;
+                    white-space: nowrap;
+                }
+            }
 
             .panel-search {
                 flex: 1;
@@ -181,15 +210,45 @@ const useStyles = createStyles(({css, token, isDarkMode}: any, props: any = {}) 
             }
 
             .ant-btn {
-                width: ${panelControlSize}px;
                 height: ${panelControlSize}px;
-                padding: 0;
                 flex: none;
                 font-size: ${compact ? 12 : 13}px;
             }
 
+            .ant-btn.panel-refresh {
+                width: ${panelControlSize}px;
+                padding: 0;
+            }
+
+            .ant-btn.collapse-trigger {
+                width: ${panelToggleSize}px;
+                height: ${panelToggleSize}px;
+                padding: 0;
+            }
+
             .ant-btn:not(:disabled) {
                 color: ${token.colorTextSecondary};
+            }
+
+            .ant-btn.panel-category {
+                min-width: 0;
+                max-width: 46%;
+                gap: 5px;
+                padding-inline: ${compact ? 7 : 8}px;
+                font-size: ${compact ? 11 : 12}px;
+            }
+
+            .category-label {
+                min-width: 0;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+
+            .category-arrow {
+                flex: none;
+                font-size: 9px;
+                color: ${token.colorTextTertiary};
             }
 
             .ant-btn.filter-active {
@@ -198,22 +257,11 @@ const useStyles = createStyles(({css, token, isDarkMode}: any, props: any = {}) 
             }
 
             @container terminal-workspace (width > 760px) {
-                position: relative;
-                padding-inline-end: min(${panelControlSize + 13}px, 50%);
-
-                .collapse-trigger {
-                    position: absolute;
-                    z-index: 1;
-                    inset-block: 0;
-                    inset-inline-end: 6px;
-                    margin-block: auto;
-                }
-
                 .collapsed & {
-                    padding-inline: 0;
+                    padding-inline: 6px;
                 }
 
-                .collapsed & :is(.panel-search, .panel-tool) {
+                .collapsed & :is(.panel-title, .panel-tools) {
                     display: none;
                 }
             }
