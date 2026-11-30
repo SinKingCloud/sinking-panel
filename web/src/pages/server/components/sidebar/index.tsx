@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useState} from "react";
 import {Button, Empty, Input, Spin, Tooltip} from "antd";
-import {Icon, Title} from "sinking-antd";
+import {Icon} from "sinking-antd";
 import ActionDropdown from "@/pages/components/ui/action-dropdown";
 
 const renderBatchSize = 80;
@@ -131,13 +131,28 @@ const Sidebar = ({
 
     return (
         <aside className={`${styles.serverPane} ${collapsed ? "collapsed" : ""}`} aria-label="终端列表">
-            <header className={styles.serverHeader}>
-                <div className="panel-heading">
-                    <Title size="small">终端列表</Title>
-                </div>
+            <header className={styles.panelToolbar}>
+                <Input
+                    className="panel-search"
+                    variant="filled"
+                    allowClear
+                    value={keyword}
+                    aria-label="搜索终端"
+                    prefix={<Icon type="SearchOutlined"/>}
+                    placeholder="搜索终端"
+                    onChange={(event) => onKeywordChange(event.target.value)}/>
+                <Button
+                    className="panel-tool"
+                    color="default"
+                    variant="filled"
+                    disabled={loading}
+                    aria-label="刷新终端列表"
+                    icon={<Icon type="ReloadOutlined"/>}
+                    onClick={onReload}/>
                 <Button
                     className="collapse-trigger"
-                    type="text"
+                    color="default"
+                    variant="filled"
                     aria-label={collapsed ? "展开终端列表" : "收起终端列表"}
                     aria-controls="terminal-server-panel"
                     aria-expanded={!collapsed}
@@ -147,24 +162,6 @@ const Sidebar = ({
                         onCollapsedChange(!collapsed);
                     }}/>
             </header>
-            <div className={styles.serverToolbar}>
-                <Input
-                    variant="filled"
-                    allowClear
-                    value={keyword}
-                    aria-label="搜索终端"
-                    prefix={<Icon type="SearchOutlined"/>}
-                    placeholder="搜索终端"
-                    onChange={(event) => onKeywordChange(event.target.value)}/>
-                <Button
-                    color="default"
-                    variant="filled"
-                    style={{borderColor: "transparent"}}
-                    disabled={loading}
-                    aria-label="刷新终端列表"
-                    icon={<Icon type="ReloadOutlined"/>}
-                    onClick={onReload}/>
-            </div>
             <div id="terminal-server-panel" className={styles.serverListArea} aria-busy={loading}>
                 <div className={styles.serverList} onScroll={loadVisibleItems}>
                     {initializing ? (

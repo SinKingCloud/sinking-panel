@@ -5,62 +5,56 @@ const useStyles = createStyles(({css, token, isDarkMode}: any, props: any = {}) 
     const compact = Boolean(props?.isCompactMode);
     const dark = typeof props?.isDarkMode === "boolean" ? props.isDarkMode : Boolean(isDarkMode);
     const terminalBackground = props?.terminalBackground || (dark ? "rgb(15, 15, 15)" : "#000000");
-    const serverWidth = compact ? 238 : 252;
-    const scriptWidth = compact ? 270 : 286;
+    const sidebarWidth = compact ? 254 : 269;
     const collapsedWidth = compact ? 42 : 46;
-    const panelHeaderHeight = compact ? 46 : 50;
-    const mobileHeaderHeight = compact ? 42 : 46;
     const panelToolbarHeight = compact ? 46 : 50;
+    const panelControlSize = compact ? 30 : 34;
 
     return {
         page: css`
-            --terminal-page-height: max(320px, calc(100dvh - var(--terminal-page-offset, 92px)));
-            container-name: terminal-workspace;
-            container-type: inline-size;
+            --terminal-page-height: calc(100dvh - var(--terminal-page-offset, 92px));
             width: 100%;
-            max-width: 1450px;
-            min-height: var(--terminal-page-height);
-            margin: 0 auto;
+            min-width: 0;
+
+            .ui-table-workspace {
+                display: flex;
+                flex-direction: column;
+                min-height: var(--terminal-page-height);
+            }
+
+            .ui-table-workspace > :first-child {
+                flex: none;
+            }
+
+            .ui-table-data {
+                display: flex;
+                flex: 1;
+                padding: 0;
+                border-block-start: 1px solid ${token.colorSplit};
+            }
 
             @supports not (height: 100dvh) {
-                --terminal-page-height: max(320px, calc(100vh - var(--terminal-page-offset, 92px)));
+                --terminal-page-height: calc(100vh - var(--terminal-page-offset, 92px));
             }
         `,
         workspace: css`
-            width: 100%;
-            height: var(--terminal-page-height);
+            container: terminal-workspace / inline-size;
+            display: flex;
+            flex: 1;
             min-width: 0;
-            min-height: 320px;
-            overflow: hidden;
-            border-radius: ${token.borderRadiusLG}px;
-            background: ${token.colorBgContainer};
-
-            > .ant-card-body {
-                width: 100%;
-                height: 100%;
-                min-height: 0;
-                padding: 0;
-            }
-
-            @container terminal-workspace (max-width: 760px) {
-                height: auto;
-                min-height: var(--terminal-page-height);
-                > .ant-card-body {
-                    height: auto;
-                }
-            }
         `,
         terminalLayout: css`
-            --terminal-server-width: ${serverWidth}px;
-            --terminal-script-width: ${scriptWidth}px;
-            --terminal-console-width: 420px;
-            width: 100%;
-            height: 100%;
+            --terminal-sidebar-width: ${sidebarWidth}px;
+            flex: 1;
             min-width: 0;
-            min-height: 0;
+            min-height: 320px;
             display: grid;
-            grid-template-columns: var(--terminal-server-width) minmax(var(--terminal-console-width), 1fr) var(--terminal-script-width);
+            grid-template-columns: var(--terminal-sidebar-width) minmax(0, 1fr) var(--terminal-sidebar-width);
             grid-template-rows: minmax(0, 1fr);
+
+            > aside {
+                overflow: hidden;
+            }
 
             /* 终端高度由网格分配，避免 xterm 的旧尺寸反过来撑高布局。 */
             > section {
@@ -68,66 +62,44 @@ const useStyles = createStyles(({css, token, isDarkMode}: any, props: any = {}) 
                 contain: size;
             }
 
-            @container terminal-workspace (min-width: 761px) {
+            @container terminal-workspace (width > 760px) {
+                /* 桌面工作区随可用高度伸展，列表长度只影响各自的滚动区。 */
+                contain: size;
                 transition: grid-template-columns ${token.motionDurationSlow} ${token.motionEaseInOut};
-
-                > aside {
-                    overflow: hidden;
-                }
 
                 /* 内容保持展开宽度并由侧栏裁切，滑动时不反复挤压搜索框和文字。 */
                 > aside:not(.collapsed) > :not(header) {
-                    width: calc(var(--terminal-pane-width) - 1px);
-                }
-
-                > aside > header {
-                    transition: padding ${token.motionDurationSlow} ${token.motionEaseInOut};
-                }
-
-                > aside > header .panel-heading {
-                    white-space: nowrap;
-                }
-
-                > aside > header .collapse-trigger {
-                    margin-inline-start: auto;
-                }
-
-                > aside.collapsed > header {
-                    padding-inline: ${compact ? 6 : 7}px;
+                    width: calc(var(--terminal-sidebar-width) - 1px);
                 }
             }
 
             @media (prefers-reduced-motion: reduce) {
                 transition: none;
-
-                > aside > header {
-                    transition: none;
-                }
             }
 
             &.server-collapsed {
-                grid-template-columns: ${collapsedWidth}px minmax(var(--terminal-console-width), 1fr) var(--terminal-script-width);
+                grid-template-columns: ${collapsedWidth}px minmax(0, 1fr) var(--terminal-sidebar-width);
             }
 
             &.scripts-collapsed {
-                grid-template-columns: var(--terminal-server-width) minmax(var(--terminal-console-width), 1fr) ${collapsedWidth}px;
+                grid-template-columns: var(--terminal-sidebar-width) minmax(0, 1fr) ${collapsedWidth}px;
             }
 
             &.server-collapsed.scripts-collapsed {
-                grid-template-columns: ${collapsedWidth}px minmax(var(--terminal-console-width), 1fr) ${collapsedWidth}px;
+                grid-template-columns: ${collapsedWidth}px minmax(0, 1fr) ${collapsedWidth}px;
             }
 
             @container terminal-workspace (max-width: 980px) {
-                --terminal-server-width: ${compact ? 196 : 208}px;
-                --terminal-script-width: ${compact ? 220 : 232}px;
-                --terminal-console-width: 300px;
+                --terminal-sidebar-width: ${compact ? 208 : 220}px;
             }
 
             @container terminal-workspace (max-width: 760px) {
-                height: auto;
-                min-height: var(--terminal-page-height);
                 grid-template-columns: 1fr;
-                grid-template-rows: auto auto minmax(480px, 1fr);
+                grid-template-rows: auto auto minmax(600px, 1fr);
+
+                @media (max-height: 600px) and (orientation: landscape) {
+                    grid-template-rows: auto auto minmax(440px, 1fr);
+                }
 
                 &.server-collapsed,
                 &.scripts-collapsed {
@@ -140,32 +112,17 @@ const useStyles = createStyles(({css, token, isDarkMode}: any, props: any = {}) 
             }
         `,
         serverPane: css`
-            --terminal-pane-width: var(--terminal-server-width);
             min-width: 0;
             min-height: 0;
             display: flex;
             flex-direction: column;
-            border-right: 1px solid ${token.colorSplit};
-            background: ${token.colorBgContainer};
-
-            &.collapsed {
-                overflow: hidden;
-            }
+            border-inline-end: 1px solid ${token.colorSplit};
 
             @container terminal-workspace (max-width: 760px) {
                 grid-column: 1;
                 grid-row: 1;
-                border-right: 0;
-                border-bottom: 1px solid ${token.colorSplit};
-
-                /* 横向终端列表已经在列表首项提供添加入口，隐藏底部重复按钮。 */
-                .serverFooter {
-                    display: none !important;
-                }
-
-                &.collapsed {
-                    overflow: visible;
-                }
+                border-inline-end: 0;
+                border-block-end: 1px solid ${token.colorSplit};
             }
         `,
         serverListArea: css`
@@ -193,87 +150,20 @@ const useStyles = createStyles(({css, token, isDarkMode}: any, props: any = {}) 
                 line-height: 1;
             }
         `,
-        serverHeader: css`
-            height: ${panelHeaderHeight}px;
-            min-height: ${panelHeaderHeight}px;
-            padding: 0 ${compact ? 11 : 13}px;
-            display: flex;
-            flex: 0 0 ${panelHeaderHeight}px;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-            box-sizing: border-box;
-            border-bottom: 1px solid ${token.colorSplit};
-
-            .panel-heading {
-                min-width: 0;
-                display: flex;
-                align-items: center;
-                color: ${token.colorTextHeading};
-                font-size: ${compact ? 13 : 14}px;
-                font-weight: 600;
-            }
-
-            .panel-heading > div {
-                min-width: 0;
-            }
-
-            .ant-btn {
-                width: ${compact ? 30 : 32}px;
-                height: ${compact ? 30 : 32}px;
-                padding: 0;
-                flex: none;
-            }
-
-            .collapsed & {
-                padding: 0;
-                justify-content: center;
-            }
-
-            .collapsed & .panel-heading {
-                display: none;
-            }
-
-            @container terminal-workspace (max-width: 760px) {
-                height: ${mobileHeaderHeight}px;
-                min-height: ${mobileHeaderHeight}px;
-                flex-basis: ${mobileHeaderHeight}px;
-                padding-inline: ${compact ? 9 : 11}px;
-
-                .collapse-trigger {
-                    display: none;
-                }
-
-                .collapsed & {
-                    padding-inline: ${compact ? 9 : 11}px;
-                    justify-content: space-between;
-                }
-
-                .collapsed & .panel-heading {
-                    display: flex;
-                }
-            }
-        `,
-        serverToolbar: css`
+        panelToolbar: css`
             min-width: 0;
-            height: ${panelToolbarHeight}px;
-            min-height: ${panelToolbarHeight}px;
-            padding: 8px;
-            display: grid;
+            display: flex;
             flex: 0 0 ${panelToolbarHeight}px;
-            grid-template-columns: minmax(0, 1fr) ${compact ? 30 : 34}px;
             align-items: center;
-            gap: 6px;
+            gap: 5px;
+            padding-inline: 8px;
             box-sizing: border-box;
 
-            .collapsed & {
-                display: none;
-            }
-
-            .ant-input-affix-wrapper {
-                height: ${compact ? 30 : 34}px;
-                padding-inline: ${compact ? 9 : 10}px;
-                border-radius: ${token.borderRadiusSM}px;
+            .panel-search {
+                flex: 1;
+                min-width: 0;
+                height: ${panelControlSize}px;
+                padding-inline: 8px;
             }
 
             .ant-input-prefix {
@@ -291,31 +181,46 @@ const useStyles = createStyles(({css, token, isDarkMode}: any, props: any = {}) 
             }
 
             .ant-btn {
-                width: ${compact ? 30 : 34}px;
-                height: ${compact ? 30 : 34}px;
+                width: ${panelControlSize}px;
+                height: ${panelControlSize}px;
                 padding: 0;
-            }
-
-            .ant-btn .anticon {
+                flex: none;
                 font-size: ${compact ? 12 : 13}px;
             }
 
-            .ant-btn:not(:disabled) .anticon {
-                color: ${token.colorTextTertiary};
+            .ant-btn:not(:disabled) {
+                color: ${token.colorTextSecondary};
             }
 
-            @container terminal-workspace (max-width: 760px) {
-                min-height: ${compact ? 46 : 50}px;
-                padding: 8px;
-                grid-template-columns: minmax(0, 1fr) ${compact ? 32 : 34}px;
+            .ant-btn.filter-active {
+                color: ${token.colorPrimaryText};
+                background: ${token.colorPrimaryBg};
+            }
 
-                .ant-btn {
-                    width: ${compact ? 32 : 34}px;
-                    height: ${compact ? 32 : 34}px;
+            @container terminal-workspace (width > 760px) {
+                position: relative;
+                padding-inline-end: min(${panelControlSize + 13}px, 50%);
+
+                .collapse-trigger {
+                    position: absolute;
+                    z-index: 1;
+                    inset-block: 0;
+                    inset-inline-end: 6px;
+                    margin-block: auto;
                 }
 
                 .collapsed & {
-                    display: grid;
+                    padding-inline: 0;
+                }
+
+                .collapsed & :is(.panel-search, .panel-tool) {
+                    display: none;
+                }
+            }
+
+            @container terminal-workspace (max-width: 760px) {
+                .collapse-trigger {
+                    display: none;
                 }
             }
         `,
@@ -709,7 +614,9 @@ const useStyles = createStyles(({css, token, isDarkMode}: any, props: any = {}) 
             }
 
             @container terminal-workspace (max-width: 760px) {
-                display: none;
+                && {
+                    display: none;
+                }
             }
         `,
         serverAdd: css`
@@ -763,13 +670,11 @@ const useStyles = createStyles(({css, token, isDarkMode}: any, props: any = {}) 
         `,
         ...createTerminalStyles({css, token}, {compact, terminalBackground}),
         scriptPane: css`
-            --terminal-pane-width: var(--terminal-script-width);
             min-width: 0;
             min-height: 0;
             display: flex;
             flex-direction: column;
-            border-left: 1px solid ${token.colorSplit};
-            background: ${token.colorBgContainer};
+            border-inline-start: 1px solid ${token.colorSplit};
 
             &.collapsed {
                 align-items: stretch;
@@ -778,95 +683,8 @@ const useStyles = createStyles(({css, token, isDarkMode}: any, props: any = {}) 
             @container terminal-workspace (max-width: 760px) {
                 grid-column: 1;
                 grid-row: 2;
-                max-height: none;
-                border-top: 0;
-                border-bottom: 1px solid ${token.colorSplit};
-                border-left: 0;
-
-                /* 横向脚本列表已经在列表首项提供添加入口，隐藏底部重复按钮。 */
-                .script-footer {
-                    display: none !important;
-                }
-
-                &.collapsed {
-                    max-height: none;
-                    flex-direction: column;
-                    align-items: stretch;
-                }
-            }
-
-            @media (max-width: 760px) and (max-height: 600px) and (orientation: landscape) {
-                max-height: none;
-
-                &.collapsed {
-                    max-height: none;
-                }
-            }
-        `,
-        scriptHeader: css`
-            height: ${panelHeaderHeight}px;
-            min-height: ${panelHeaderHeight}px;
-            padding: 0 ${compact ? 11 : 13}px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-            flex: 0 0 ${panelHeaderHeight}px;
-            box-sizing: border-box;
-            border-bottom: 1px solid ${token.colorSplit};
-
-            .panel-heading {
-                min-width: 0;
-                display: flex;
-                align-items: center;
-                color: ${token.colorTextHeading};
-                font-size: ${compact ? 13 : 14}px;
-                font-weight: 600;
-            }
-
-            .panel-heading > div {
-                min-width: 0;
-            }
-
-            .ant-btn {
-                width: ${compact ? 30 : 32}px;
-                height: ${compact ? 30 : 32}px;
-                padding: 0;
-                flex: none;
-            }
-
-            .collapsed & {
-                padding: 0;
-                justify-content: center;
-            }
-
-            .collapsed & .panel-heading {
-                display: none;
-            }
-
-            @container terminal-workspace (max-width: 760px) {
-                height: ${mobileHeaderHeight}px;
-                min-height: ${mobileHeaderHeight}px;
-                flex-basis: ${mobileHeaderHeight}px;
-                padding-inline: ${compact ? 9 : 11}px;
-
-                .collapse-trigger {
-                    display: none;
-                }
-
-                .collapsed & {
-                    width: auto;
-                    min-width: 0;
-                    padding-inline: ${compact ? 9 : 11}px;
-                    flex: none;
-                    justify-content: space-between;
-                    border-right: 0;
-                    border-bottom: 1px solid ${token.colorSplit};
-                }
-
-                .collapsed & .panel-heading {
-                    display: flex;
-                }
+                border-inline-start: 0;
+                border-block-end: 1px solid ${token.colorSplit};
             }
         `,
         scriptBody: css`
@@ -879,81 +697,6 @@ const useStyles = createStyles(({css, token, isDarkMode}: any, props: any = {}) 
 
             .collapsed & {
                 display: none;
-            }
-
-            .script-toolbar {
-                min-width: 0;
-                height: ${panelToolbarHeight}px;
-                min-height: ${panelToolbarHeight}px;
-                padding: 8px;
-                display: grid;
-                grid-template-columns: minmax(0, 1fr) auto;
-                align-items: center;
-                gap: 6px;
-                flex: 0 0 ${panelToolbarHeight}px;
-                box-sizing: border-box;
-                overflow-x: auto;
-                overscroll-behavior-inline: contain;
-                scrollbar-width: none;
-            }
-
-            .script-toolbar::-webkit-scrollbar {
-                display: none;
-            }
-
-            .script-toolbar .ant-input-affix-wrapper {
-                min-width: 0;
-                height: ${compact ? 30 : 34}px;
-                padding-inline: ${compact ? 9 : 10}px;
-                border-radius: ${token.borderRadiusSM}px;
-            }
-
-            .script-toolbar .ant-input-prefix {
-                color: ${token.colorTextTertiary};
-                font-size: 12px;
-            }
-
-            .script-toolbar .ant-input {
-                font-size: ${compact ? 11 : 12}px;
-            }
-
-            .script-toolbar .ant-input::placeholder {
-                color: ${token.colorTextQuaternary};
-                font-size: ${compact ? 10 : 11}px;
-            }
-
-            .script-type-trigger {
-                width: auto;
-                min-width: max-content;
-                height: ${compact ? 30 : 34}px;
-                padding: 0 ${compact ? 7 : 10}px;
-                gap: 5px;
-                line-height: 1;
-            }
-
-            .script-type-trigger .marker {
-                color: ${token.colorTextQuaternary};
-                font-size: ${compact ? 11 : 12}px;
-            }
-
-            .script-type-trigger .value {
-                flex: none;
-                color: ${token.colorTextSecondary};
-                font-size: ${compact ? 11 : 12}px;
-                font-weight: 400;
-                white-space: nowrap;
-                transition: color .16s ease;
-            }
-
-            .script-type-trigger .arrow {
-                color: ${token.colorTextQuaternary};
-                font-size: ${compact ? 9 : 10}px;
-                transition: color .16s ease, transform .16s ease;
-            }
-
-            .script-type-trigger.ant-dropdown-open .arrow {
-                color: ${token.colorTextTertiary};
-                transform: rotate(180deg);
             }
 
             .script-scroll {

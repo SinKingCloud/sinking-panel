@@ -161,6 +161,9 @@ export const createTerminalStyles = (
             background: ${terminalBackground};
         `,
         terminalScreen: css`
+            --terminal-control-size: 30px;
+            --terminal-toolbar-top: 10px;
+            --terminal-toolbar-side: 12px;
             position: relative;
             width: 100%;
             min-width: 0;
@@ -170,10 +173,13 @@ export const createTerminalStyles = (
             flex: 1;
             border: 0;
             border-radius: 0;
+            box-sizing: border-box;
             background: ${terminalBackground};
 
             &:fullscreen,
             &.panel-page-fullscreen {
+                --terminal-safe-top: env(safe-area-inset-top);
+                --terminal-safe-right: env(safe-area-inset-right);
                 width: 100vw;
                 height: 100dvh;
                 min-width: 0;
@@ -181,32 +187,38 @@ export const createTerminalStyles = (
                 border: 0;
                 border-radius: 0;
                 background: ${terminalBackground};
-                padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
-                box-sizing: border-box;
+                padding: var(--terminal-safe-top) var(--terminal-safe-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
             }
 
             &:fullscreen::backdrop {
                 background: ${terminalBackground};
             }
 
-            .fullscreen-actions {
+            &.has-floating-toolbar {
+                --terminal-control-size: ${compact ? 26 : 28}px;
+                --terminal-toolbar-top: 8px;
+                --terminal-toolbar-side: 8px;
+            }
+
+            .terminal-floating-actions {
                 position: absolute;
                 z-index: 3;
-                top: calc(10px + env(safe-area-inset-top));
-                right: calc(12px + env(safe-area-inset-right));
-                padding: 3px;
+                top: calc(var(--terminal-toolbar-top) + var(--terminal-safe-top, 0px));
+                right: calc(var(--terminal-toolbar-side) + var(--terminal-safe-right, 0px));
                 display: flex;
                 align-items: center;
+                padding: 3px;
                 gap: 2px;
+                box-sizing: border-box;
                 border: 1px solid rgba(255, 255, 255, .08);
                 border-radius: ${token.borderRadius}px;
                 background: rgba(18, 18, 18, .82);
                 backdrop-filter: blur(8px);
             }
 
-            .fullscreen-actions .ant-btn {
-                width: 30px;
-                height: 30px;
+            .terminal-floating-actions .ant-btn {
+                width: var(--terminal-control-size);
+                height: var(--terminal-control-size);
                 padding: 0;
             }
 

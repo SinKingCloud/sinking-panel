@@ -26,6 +26,7 @@ export interface TerminalProps {
     compact?: boolean;
     styles?: any;
     showHeader?: boolean;
+    floatingToolbar?: boolean;
     toolbarContainer?: HTMLElement | null;
     showStatus?: boolean;
     showClear?: boolean;
@@ -57,7 +58,7 @@ const decoder = new TextDecoder();
 const TerminalSession = forwardRef<TerminalRef, TerminalProps>(({
     path, params, binaryControl = false, acknowledge = false, title = "终端", endpoint,
     active = true, loading = false, disabledReason, disabledIcon = "SettingOutlined", resetKey = 0, compact = false,
-    styles: customStyles, showHeader = true, toolbarContainer, showStatus = true, showClear = true,
+    styles: customStyles, showHeader = true, floatingToolbar = false, toolbarContainer, showStatus = true, showClear = true,
     showReconnect = false, showConnect = true, showFullscreen = true, autoConnect = false,
     terminalBackground, terminalAccent, errorAction, onStatusChange, onClose, showClose = Boolean(onClose),
 }, ref) => {
@@ -288,7 +289,6 @@ const TerminalSession = forwardRef<TerminalRef, TerminalProps>(({
             <Button type="text" aria-label={action.title} disabled={action.disabled} icon={<Icon type={action.icon}/>} onClick={action.onClick}/>
         </Tooltip>)}
     </>;
-
     return <section className={`${styles.consolePane} ${active ? "" : "session-hidden"}`} aria-hidden={!active}>
         {showHeader && <header className={styles.consoleHeader}>
             <div className="console-title">
@@ -305,8 +305,13 @@ const TerminalSession = forwardRef<TerminalRef, TerminalProps>(({
         {!showHeader && toolbarContainer && createPortal(toolbar, toolbarContainer)}
         <ConfigProvider theme={terminalTheme}>
             <div className={styles.terminalBody}>
-                <div className={`${styles.terminalScreen} ${pageFullscreen ? "panel-page-fullscreen" : ""}`} ref={screenRef}>
-                    <TerminalView key={`${connectionKey}:${attempt?.number || 0}`} ref={terminalRef} socket={socket} active={active} compact={compact} background={terminalBackground} accentColor={terminalAccent}/>
+                <div className={[
+                    styles.terminalScreen,
+                    floatingToolbar && "has-floating-toolbar",
+                    pageFullscreen && "panel-page-fullscreen",
+                ].filter(Boolean).join(" ")} ref={screenRef}>
+                    {(active || attempt?.key === connectionKey) &&
+                        <TerminalView key={`${connectionKey}:${attempt?.number || 0}`} ref={terminalRef} socket={socket} active={active} compact={compact} background={terminalBackground} accentColor={terminalAccent}/>}
                     {(loading || blockedReason || status !== "connected") && <div className={`${styles.terminalOverlay} ${status}`}>
                         {loading ? <Button type="text" disabled>{disabledReason || "正在加载连接"}</Button>
                             : blockedReason ? <Button type="text" disabled icon={<Icon type={disabledIcon}/>}>{blockedReason}</Button>
@@ -323,7 +328,7 @@ const TerminalSession = forwardRef<TerminalRef, TerminalProps>(({
                                 </div>
                             </div> : <Button color="primary" variant="solid" icon={<Icon type="LinkOutlined"/>} onClick={() => connect()}>连接终端</Button>}
                     </div>}
-                    {fullscreen && actions.length > 0 && <div className="fullscreen-actions">
+                    {(floatingToolbar || fullscreen) && actions.length > 0 && <div className="terminal-floating-actions">
                         {actions.map((action) => <Button key={action.key} type="text" title={action.title} aria-label={action.title} disabled={action.disabled} icon={<Icon type={action.icon}/>} onClick={action.onClick}/>)}
                     </div>}
                 </div>

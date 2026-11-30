@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from "react";
-import {App, Card} from "antd";
-import {Body, useTheme} from "sinking-antd";
+import {App} from "antd";
+import {Body, PageTable, useTheme} from "sinking-antd";
 import useEnum from "@/utils/enum";
 import {deleteServer} from "@/service/api/server";
 import Scripts from "./components/scripts";
@@ -21,6 +21,8 @@ const fallbackAuthTypeData = {
     "1": "证书验证",
 };
 
+const hero = {eyebrow: "TERMINAL MANAGER", title: "终端管理"};
+
 export default (): React.ReactNode => {
     const theme = useTheme();
     const isCompactMode = theme?.isCompactTheme?.() || false;
@@ -34,8 +36,8 @@ export default (): React.ReactNode => {
     const terminalRefs = useRef(new Map<number, TerminalRef>());
     const terminalRefCallbacks = useRef(new Map<number, (value: TerminalRef | null) => void>());
     const pageRef = useHeight(`${isCompactMode}:${enumLoading}`);
-    const [selectedId, setSelectedId] = useState(localServer.id);
-    const [sessions, setSessions] = useState<any>(() => ({
+    const [selectedId, setSelectedId] = useState<number>(localServer.id);
+    const [sessions, setSessions] = useState<Record<string, {server: typeof localServer; resetKey: number}>>(() => ({
         [String(localServer.id)]: {server: localServer, resetKey: 0},
     }));
     const [connectionStatuses, setConnectionStatuses] = useState<Record<string, ConnectionStatus>>(() => ({
@@ -64,16 +66,15 @@ export default (): React.ReactNode => {
             records.set(list.localServer.id, list.localServer);
         }
         setSessions((current) => {
-            let changed = false;
-            const next = {...current};
+            let next = current;
             Object.entries(current).forEach(([key, session]) => {
                 const server = records.get(session.server.id);
                 if (server && server !== session.server) {
+                    if (next === current) next = {...current};
                     next[key] = {...session, server};
-                    changed = true;
                 }
             });
-            return changed ? next : current;
+            return next;
         });
     }, [list.localRefreshing, list.localServer, list.servers]);
 
@@ -139,6 +140,7 @@ export default (): React.ReactNode => {
         window.requestAnimationFrame(() => terminalRefs.current.get(server.id)?.connect());
     }, [connectionStatuses, selectServer]);
     const handleFormSuccess = useCallback(({serverId, server, reconnectRequired}: any) => {
+        if (server) list.update(server);
         if (serverId !== undefined) {
             const key = String(serverId);
             setSessions((current) => {
@@ -160,7 +162,7 @@ export default (): React.ReactNode => {
             }
         }
         list.reload();
-    }, [changeSessionStatus, list.reload]);
+    }, [changeSessionStatus, list.reload, list.update]);
     const insertCommand = useCallback((command: string, serverId: number) => {
         return terminalRefs.current.get(serverId)?.insertCommand(command) || false;
     }, []);
@@ -196,15 +198,13 @@ export default (): React.ReactNode => {
             });
             terminalRefs.current.delete(server.id);
             terminalRefCallbacks.current.delete(server.id);
-            if (selectedId === server.id) {
-                setSelectedId(list.localServer.id);
-            }
+            setSelectedId((current) => current === server.id ? list.localServer.id : current);
             message.success(response?.message || "删除成功");
             list.reload();
         } finally {
             message.destroy(key);
         }
-    }, [list.localServer.id, list.reload, message, selectedId]);
+    }, [list.localServer.id, list.reload, message]);
 
     const confirmDelete = useCallback((server: any) => {
         modal.confirm({
@@ -220,65 +220,73 @@ export default (): React.ReactNode => {
     return (
         <Body loading={enumLoading} space={false}>
             <div ref={pageRef} className={styles.page}>
-                <Card className={styles.workspace} variant="borderless">
-                    <main className={[
-                        styles.terminalLayout,
-                        serverCollapsed ? "server-collapsed" : "",
-                        scriptsCollapsed ? "scripts-collapsed" : "",
-                    ].filter(Boolean).join(" ")}>
-                        <Sidebar
-                            styles={styles}
-                            collapsed={serverCollapsed}
-                            servers={list.servers}
-                            loading={list.loading || list.localRefreshing}
-                            loadingMore={list.loadingMore}
-                            loaded={list.loaded}
-                            initializing={!list.loaded || (!list.localLoaded && list.localRefreshing)}
-                            hasMore={list.hasMore}
-                            localLoading={list.localRefreshing && !list.localLoaded}
-                            localError={list.localError}
-                            keyword={list.keyword}
-                            selectedId={selectedId}
-                            connectionStatuses={connectionStatuses}
-                            authTypeData={authTypeData}
-                            onSelect={selectServer}
-                            onConnect={connectServer}
-                            onEdit={openEdit}
-                            onDelete={confirmDelete}
-                            onReload={list.reload}
-                            onLoadMore={list.loadMore}
-                            onKeywordChange={list.setKeyword}
-                            onCreate={openCreate}
-                            onCollapsedChange={setServerCollapsed}/>
-                        {Object.values(sessions).map((session) => {
-                            const status = connectionStatuses[String(session.server.id)] || "idle";
-                            const sessionActive = status === "connected" || status === "connecting";
-                            return (
-                                <Terminal
-                                    key={String(session.server.id)}
-                                    ref={getTerminalRef(session.server.id)}
-                                    styles={styles}
-                                    server={session.server}
-                                    active={session.server.id === selectedId}
-                                    initializing={session.server.id === 0 && !sessionActive &&
-                                        list.localRefreshing && !list.localLoaded}
-                                    unavailable={session.server.id === 0 && !sessionActive && !list.localRefreshing &&
-                                        (!list.localLoaded || list.localError)}
-                                    resetKey={session.resetKey}
-                                    compact={isCompactMode}
-                                    onEdit={openEdit}
-                                    onStatusChange={changeSessionStatus}/>
-                            );
-                        })}
-                        <Scripts
-                            styles={styles}
-                            collapsed={scriptsCollapsed}
-                            connected={connectionStatuses[String(selectedId)] === "connected"}
-                            selectedId={selectedId}
-                            onCollapsedChange={setScriptsCollapsed}
-                            onInsert={insertCommand}/>
-                    </main>
-                </Card>
+                <PageTable
+                    ariaLabel="终端管理"
+                    hero={hero}
+                    search={false}
+                    toolbar={false}
+                    pagination={false}
+                    tableRender={() => <div className={styles.workspace}>
+                        <main className={[
+                            styles.terminalLayout,
+                            serverCollapsed ? "server-collapsed" : "",
+                            scriptsCollapsed ? "scripts-collapsed" : "",
+                        ].filter(Boolean).join(" ")}>
+                            <Sidebar
+                                styles={styles}
+                                collapsed={serverCollapsed}
+                                servers={list.servers}
+                                loading={list.loading || list.localRefreshing}
+                                loadingMore={list.loadingMore}
+                                loaded={list.loaded}
+                                initializing={!list.loaded || (!list.localLoaded && list.localRefreshing)}
+                                hasMore={list.hasMore}
+                                localLoading={list.localRefreshing && !list.localLoaded}
+                                localError={list.localError}
+                                keyword={list.keyword}
+                                selectedId={selectedId}
+                                connectionStatuses={connectionStatuses}
+                                authTypeData={authTypeData}
+                                onSelect={selectServer}
+                                onConnect={connectServer}
+                                onEdit={openEdit}
+                                onDelete={confirmDelete}
+                                onReload={list.reload}
+                                onLoadMore={list.loadMore}
+                                onKeywordChange={list.setKeyword}
+                                onCreate={openCreate}
+                                onCollapsedChange={setServerCollapsed}/>
+                            {Object.values(sessions).map((session) => {
+                                const status = connectionStatuses[String(session.server.id)] || "idle";
+                                const sessionActive = status === "connected" || status === "connecting";
+                                return (
+                                    <Terminal
+                                        key={String(session.server.id)}
+                                        ref={getTerminalRef(session.server.id)}
+                                        styles={styles}
+                                        showHeader={false}
+                                        floatingToolbar
+                                        server={session.server}
+                                        active={session.server.id === selectedId}
+                                        initializing={session.server.id === 0 && !sessionActive &&
+                                            list.localRefreshing && !list.localLoaded}
+                                        unavailable={session.server.id === 0 && !sessionActive && !list.localRefreshing &&
+                                            (!list.localLoaded || list.localError)}
+                                        resetKey={session.resetKey}
+                                        compact={isCompactMode}
+                                        onEdit={openEdit}
+                                        onStatusChange={changeSessionStatus}/>
+                                );
+                            })}
+                            <Scripts
+                                styles={styles}
+                                collapsed={scriptsCollapsed}
+                                connected={connectionStatuses[String(selectedId)] === "connected"}
+                                selectedId={selectedId}
+                                onCollapsedChange={setScriptsCollapsed}
+                                onInsert={insertCommand}/>
+                        </main>
+                    </div>}/>
             </div>
             <Form ref={formRef} authTypeData={authTypeData} onSuccess={handleFormSuccess}/>
         </Body>

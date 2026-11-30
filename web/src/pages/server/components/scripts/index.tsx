@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {App, Button, Empty, Input, Spin, Tooltip} from "antd";
-import {Icon, Title} from "sinking-antd";
+import {Icon} from "sinking-antd";
 import Dropdown from "@/pages/components/ui/stable-dropdown";
 import ActionDropdown from "@/pages/components/ui/action-dropdown";
 import TypeManager from "@/pages/components/type-manager";
@@ -104,6 +104,7 @@ const Scripts = ({styles, collapsed, connected, selectedId, onCollapsedChange, o
     useEffect(() => {
         insertRequestRef.current += 1;
         setInsertingId(undefined);
+        setCopyingId(undefined);
     }, [selectedId]);
 
     const openCreate = useCallback(() => {
@@ -278,13 +279,44 @@ const Scripts = ({styles, collapsed, connected, selectedId, onCollapsedChange, o
     return (
         <>
             <aside className={`${styles.scriptPane} ${collapsed ? "collapsed" : ""}`} aria-label="常用脚本">
-                <header className={styles.scriptHeader}>
-                    <div className="panel-heading">
-                        <Title size="small">常用脚本</Title>
-                    </div>
+                <header className={styles.panelToolbar}>
+                    <Input
+                        className="panel-search"
+                        variant="filled"
+                        value={list.keyword}
+                        allowClear
+                        aria-label="搜索常用脚本"
+                        prefix={<Icon type="SearchOutlined"/>}
+                        placeholder="搜索名称或内容"
+                        onChange={(event) => list.setKeyword(event.target.value)}/>
+                    <Dropdown
+                        classNames={{root: styles.scriptDropdown}}
+                        trigger={["click"]}
+                        placement="bottomRight"
+                        menu={{
+                            selectable: true,
+                            selectedKeys: [list.typeId],
+                            items: typeMenuItems,
+                            onClick: ({key}) => {
+                                if (key === manageTypeKey) {
+                                    typeManagerRef.current?.open();
+                                    return;
+                                }
+                                list.setTypeId(key);
+                            },
+                        }}>
+                        <Button
+                            className={`panel-tool${list.typeId !== "0" ? " filter-active" : ""}`}
+                            color="default"
+                            variant="filled"
+                            title={activeTypeName}
+                            aria-label={`筛选脚本分类，当前${activeTypeName}`}
+                            icon={<Icon type="FilterOutlined"/>}/>
+                    </Dropdown>
                     <Button
                         className="collapse-trigger"
-                        type="text"
+                        color="default"
+                        variant="filled"
                         aria-label={collapsed ? "展开常用脚本" : "收起常用脚本"}
                         aria-controls="terminal-script-panel"
                         aria-expanded={!collapsed}
@@ -293,44 +325,6 @@ const Scripts = ({styles, collapsed, connected, selectedId, onCollapsedChange, o
                 </header>
 
                 <div id="terminal-script-panel" className={styles.scriptBody}>
-                    <div className="script-toolbar">
-                        <Input
-                            variant="filled"
-                            value={list.keyword}
-                            allowClear
-                            aria-label="搜索常用脚本"
-                            prefix={<Icon type="SearchOutlined"/>}
-                            placeholder="搜索名称或内容"
-                            onChange={(event) => list.setKeyword(event.target.value)}/>
-                        <Dropdown
-                            classNames={{root: styles.scriptDropdown}}
-                            trigger={["click"]}
-                            placement="bottomRight"
-                            menu={{
-                                selectable: true,
-                                selectedKeys: [list.typeId],
-                                items: typeMenuItems,
-                                onClick: ({key}) => {
-                                    if (key === manageTypeKey) {
-                                        typeManagerRef.current?.open();
-                                        return;
-                                    }
-                                    list.setTypeId(key);
-                                },
-                            }}>
-                            <Button
-                                className="script-type-trigger"
-                                color="default"
-                                variant="filled"
-                                style={{borderColor: "transparent"}}
-                                aria-label={`筛选脚本分类，当前${activeTypeName}`}>
-                                <Icon className="marker" type="FolderOutlined"/>
-                                <span className="value" title={activeTypeName}>{activeTypeName}</span>
-                                <Icon className="arrow" type="DownOutlined"/>
-                            </Button>
-                        </Dropdown>
-                    </div>
-
                     <div
                         className="script-scroll"
                         aria-busy={list.loading || list.loadingMore}
