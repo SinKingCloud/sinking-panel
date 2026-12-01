@@ -116,6 +116,25 @@ func streamAnswer(ctx context.Context, client *ai.Client, selected string, showD
 }
 ```
 
+### 图片输入
+
+把图片和对应的问题放在同一条用户消息中。`MIMEType` 填图片的实际类型，`Data` 填 Base64 正文。以下示例接收一张 PNG 截图的原始字节，需要选择支持图片输入的模型。
+
+```go
+func describeScreenshot(ctx context.Context, client *ai.Client, png []byte) (string, error) {
+	reply, err := client.Chat(ctx, ai.Request{
+		Messages: []ai.Message{{
+			Role:    "user",
+			Content: "截图中显示了什么错误？",
+			Images:  []ai.Image{{MIMEType: "image/png", Data: base64.StdEncoding.EncodeToString(png)}},
+		}},
+	})
+	return reply.Text, err
+}
+```
+
+示例使用标准库 `encoding/base64`。通过 `Manager.Chat` 发送时，可将含图消息放入 `ChatRequest.Context`，问题放入 `Prompt`。本地会话历史保存提问和回答，图片仅随当轮请求发送。
+
 ## 使用本地会话
 
 ### 创建、续聊和关闭
@@ -354,14 +373,40 @@ func (r chatRepo) save(ctx context.Context, sessionID, prompt string, reply ai.R
 
 ### 面板的数据库与分页接口
 
-面板复用模型、会话和对话三张表，发送前先创建对话记录，模型返回后更新同一行。
+面板使用自增整数标识会话与对话。模型返回的续接标识单独保存在 `cloud_ai_chats.response_id`。首次打开时可以调用 `/ai/session/info` 获取最近的会话，首次使用面板会自动创建一个。后续请求传入返回的数字 `id`。
 
-面板接口默认每页 20 条，最多 100 条。首次请求省略游标，响应中 `has_more` 为真时，将 `next_cursor` 原样传给下一次请求。
+`/ai/session/info` 的 `data` 示例
+
+```json
+{
+  "id": 1,
+  "title": "检查磁盘空间",
+  "create_time": "2026-12-01 10:20:00",
+  "update_time": "2026-12-01 10:25:00",
+  "config": {"model_id": 0, "mode": "ask"},
+  "model": {"id": 3, "name": "运维模型"},
+  "ssh": {"target": "root@localhost:22"},
+  "chat": {"id": 12, "status": "success"}
+}
+```
+
+`config.model_id` 为 0 时自动选择首个可用模型，`model` 返回实际选择，没有模型时为 `null`。SSH 配置异常时详情写在 `ssh.error`。新会话的 `chat` 为 `null`。读取一轮完整对话使用 `/ai/chat/info`，参数为 `session_id` 和该轮的 `id`。订阅 `/ai/chat/stream` 后，首帧和状态切换帧通过 `chat` 返回完整对话，连续输出通过增量帧返回。
 
 | 面板接口 | 首次请求示例 | 下一页参数 |
 | --- | --- | --- |
-| `/ai/session/list` | `{"page_size":20,"keyword":"部署"}` | `cursor`，翻页时沿用相同搜索词 |
-| `/ai/chat/history` | `{"session_id":"default","page_size":20}` | `before`，读取同一会话更早的问答 |
+| `/ai/session/list` | `{"page":0,"page_size":20,"title":"部署"}` | 将 `next_cursor_id` 和 `next_cursor_last_id` 分别传为 `cursor_id` 和 `cursor_last_id`，沿用相同搜索词 |
+| `/ai/chat/history` | `{"session_id":1,"page_size":20}` | 将 `next_cursor_id` 传为 `cursor_id`，读取该会话更早的对话 |
+
+当响应中的 `has_more` 为 `false` 时结束翻页。
+
+模型和技能列表支持单字段筛选，也可以传 `keyword` 搜索多个字段。
+
+| 接口 | 可单独筛选的字段 | `keyword` 匹配任一字段 |
+| --- | --- | --- |
+| `/ai/model/list` | `name`、`provider`、`base_url`、`model`、创建时间、更新时间 | `name`、`provider`、`base_url`、`model` |
+| `/ai/skill/list` | `name`、`description`、`content`、`status`、创建时间、更新时间 | `name`、`description`、`content` |
+
+多个条件同时传入时取交集。例如 `{"keyword":"备份","status":0}` 会返回名称、说明或正文包含“备份”的已启用技能。时间筛选使用 `create_time_start`、`create_time_end`、`update_time_start`、`update_time_end`，格式为 `YYYY-MM-DD HH:mm:ss`，可单独指定起点或终点，边界包含在结果中。
 
 ## 接入 Eino 工具
 
@@ -471,7 +516,7 @@ description: 根据版本变动撰写用户可读的发布说明
 按版本号从新到旧排列，每个版本用一句话说明对用户的影响。
 ```
 
-下面的 `filesystem` 和 `skill` 分别来自 `github.com/cloudwego/eino/adk/filesystem` 和 `github.com/cloudwego/eino/adk/middlewares/skill`。这里注册的是在当前会话中使用的技能。也可以在一次独立请求中设置 `ai.Request{Skills: backend, Prompt: question}`。
+下面的 `filesystem` 和 `skill` 分别来自 `github.com/cloudwego/eino/adk/filesystem` 和 `github.com/cloudwego/eino/adk/middlewares/skill`。这里为管理器设置默认技能目录。调用 `manager.Chat` 时可用 `ai.ChatRequest{Skills: backend, Prompt: question}` 为本轮指定目录。也可以在一次独立请求中设置 `ai.Request{Skills: backend, Prompt: question}`。
 
 ```go
 func releaseAssistant(ctx context.Context, client *ai.Client, directory string, files filesystem.Backend) (*ai.Manager, error) {

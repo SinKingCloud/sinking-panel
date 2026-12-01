@@ -19,8 +19,15 @@ const maxModelResponseBytes = 128 << 10
 
 // Message 是模型可见的一条用户或助手消息。
 type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string  `json:"role"`
+	Content string  `json:"content"`
+	Images  []Image `json:"images,omitempty"`
+}
+
+// Image 是随用户消息发送的图片。Data 是不带 data URL 前缀的 Base64 正文。
+type Image struct {
+	MIMEType string `json:"mime_type"`
+	Data     string `json:"data"`
 }
 
 // Tool 是 Eino 原生工具接口。一个工具列表可同时使用 AgentTool 和已有的 Eino 工具。

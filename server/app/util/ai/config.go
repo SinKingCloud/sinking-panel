@@ -115,5 +115,9 @@ func (c Config) endpoint() (*url.URL, error) {
 	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
 		return nil, errors.New("远程模型需要 HTTPS，本机回环地址可使用 HTTP")
 	}
+	// Transport 直接使用 JoinPath 的结果，HTTP 请求路径需要从 / 开始。
+	if u.Path == "" {
+		u.Path = "/"
+	}
 	return u, nil
 }

@@ -6,8 +6,8 @@ import (
 )
 
 func (c *Client) completions(ctx context.Context, model string, messages []Message, onReply func(string)) (string, error) {
-	payload := map[string]any{"model": model, "messages": c.chatTurns(messages)}
-	resp, err := c.postStream(ctx, "chat/completions", payload)
+	payload := map[string]any{"model": model}
+	resp, err := c.postStream(ctx, "chat/completions", payload, messages)
 	if err != nil {
 		return "", err
 	}

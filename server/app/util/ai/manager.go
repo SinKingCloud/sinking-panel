@@ -32,6 +32,7 @@ type ChatRequest struct {
 	Instructions string
 	Context      []Message
 	Tools        []Tool               // 注册本轮可由模型调用的工具。
+	Skills       skill.Backend        // 指定本轮技能目录，留空时使用管理器的默认目录。
 	RunOptions   []adk.AgentRunOption // 原样传给 Eino Runner，例如会话变量和回调。
 	OnText       func(string)         // 接收目前已生成的公开正文。
 }
@@ -134,6 +135,9 @@ func (m *Manager) Chat(ctx context.Context, id string, request ChatRequest) (str
 		UseAgent:     request.UseAgent,
 		RunOptions:   request.RunOptions,
 		OnText:       request.OnText,
+	}
+	if request.Skills != nil {
+		req.Skills = request.Skills
 	}
 	save := m.storage.Save
 	if m.local == nil {

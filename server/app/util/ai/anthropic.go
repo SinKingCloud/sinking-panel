@@ -8,11 +8,11 @@ import (
 )
 
 func (c *Client) anthropic(ctx context.Context, model, instructions string, messages []Message, onText func(string)) (string, error) {
-	payload := map[string]any{"model": model, "messages": c.chatTurns(messages), "max_tokens": 4096}
+	payload := map[string]any{"model": model, "max_tokens": 4096}
 	if instructions != "" {
 		payload["system"] = instructions
 	}
-	resp, err := c.postStream(ctx, "messages", payload)
+	resp, err := c.postStream(ctx, "messages", payload, messages)
 	if err != nil {
 		return "", err
 	}

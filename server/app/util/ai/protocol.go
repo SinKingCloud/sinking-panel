@@ -21,7 +21,16 @@ func (p responseProblem) streamUnsupported() bool {
 }
 
 // 三种文本接口都先请求流式输出，仅在服务明确拒绝 stream 参数时重试一次。
-func (c *Client) postStream(ctx context.Context, path string, payload map[string]any) (*modelResponse, error) {
+func (c *Client) postStream(ctx context.Context, path string, payload map[string]any, messages []Message) (*modelResponse, error) {
+	encoded, err := wireMessages(messages, path)
+	if err != nil {
+		return nil, err
+	}
+	if path == "responses" {
+		payload["input"] = encoded
+	} else {
+		payload["messages"] = encoded
+	}
 	payload["stream"] = true
 	for {
 		requestBody, err := json.Marshal(payload)
@@ -97,42 +106,6 @@ func (r *modelResponse) decode(limit int64, result any) error {
 	return nil
 }
 
-// 同一轮的工具输出、附件和追问可能各占一条 user 消息。部分网关要求角色交替。
-func (c *Client) chatTurns(messages []Message) []Message {
-	var turns []Message
-	for i := 0; i < len(messages); i++ {
-		msg := messages[i]
-		if msg.Role == "user" && i+1 < len(messages) && messages[i+1].Role == "user" {
-			if turns == nil {
-				turns = make([]Message, i, len(messages))
-				copy(turns, messages[:i])
-			}
-			// 一次分配合并整组附件和上下文，长消息不会因反复追加而复制前文。
-			end, size := i+1, len(msg.Content)
-			for end < len(messages) && messages[end].Role == "user" {
-				size += 2 + len(messages[end].Content)
-				end++
-			}
-			var content strings.Builder
-			content.Grow(size)
-			content.WriteString(msg.Content)
-			for _, next := range messages[i+1 : end] {
-				content.WriteString("\n\n")
-				content.WriteString(next.Content)
-			}
-			msg.Content = content.String()
-			i = end - 1
-		}
-		if turns != nil {
-			turns = append(turns, msg)
-		}
-	}
-	if turns == nil {
-		return messages
-	}
-	return turns
-}
-
 // 根据结构化字段提示原因，避免把网关回显的密钥、附件或完整提示词带入会话。
 func (p responseProblem) httpError(status int) error {
 	reason := ""
@@ -140,6 +113,10 @@ func (p responseProblem) httpError(status int) error {
 		switch code {
 		case "context_length_exceeded", "prompt_too_long":
 			reason = "对话内容超出模型的上下文长度"
+		case "image_too_large":
+			reason = "图片超过模型的大小限制"
+		case "invalid_image", "invalid_image_format", "unsupported_image_media_type":
+			reason = "模型无法读取图片，请检查图片格式及所选模型的图像输入能力"
 		case "model_not_found":
 			reason = "指定的模型不可用"
 		case "invalid_api_key", "authentication_error":

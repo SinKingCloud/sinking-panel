@@ -184,11 +184,11 @@ func (r *storedResponse) result(delta string) (string, string, error) {
 }
 
 func (c *Client) responses(ctx context.Context, model, instructions, previousID string, input []Message, onReply func(string)) (string, string, error) {
-	payload := map[string]any{"model": model, "instructions": instructions, "input": input, "store": true}
+	payload := map[string]any{"model": model, "instructions": instructions, "store": true}
 	if previousID != "" {
 		payload["previous_response_id"] = previousID
 	}
-	resp, err := c.postStream(ctx, "responses", payload)
+	resp, err := c.postStream(ctx, "responses", payload, input)
 	if err != nil {
 		return "", "", err
 	}

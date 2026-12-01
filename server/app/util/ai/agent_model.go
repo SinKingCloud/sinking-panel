@@ -212,18 +212,25 @@ type agentTurn struct {
 
 // Messages 中的角色来自调用方，工具调用和工具结果则由 Eino 在当前轮中生成并关联。
 func (c *Client) agentMessages(messages []Message) ([]*schema.AgenticMessage, error) {
-	messages = c.chatTurns(messages)
-	out := make([]*schema.AgenticMessage, 0, len(messages))
-	for _, msg := range messages {
-		switch msg.Role {
+	turns, err := inputTurns(messages, true)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*schema.AgenticMessage, 0, len(turns))
+	for _, msg := range turns {
+		switch msg.role {
 		case "system":
-			out = append(out, schema.SystemAgenticMessage(msg.Content))
+			out = append(out, schema.SystemAgenticMessage(msg.text))
 		case "user":
-			out = append(out, schema.UserAgenticMessage(msg.Content))
+			if len(msg.blocks) == 0 {
+				out = append(out, schema.UserAgenticMessage(msg.text))
+			} else {
+				out = append(out, &schema.AgenticMessage{Role: schema.AgenticRoleTypeUser, ContentBlocks: msg.blocks})
+			}
 		case "assistant":
-			out = append(out, &schema.AgenticMessage{Role: schema.AgenticRoleTypeAssistant, ContentBlocks: []*schema.ContentBlock{schema.NewContentBlock(&schema.AssistantGenText{Text: msg.Content})}})
+			out = append(out, &schema.AgenticMessage{Role: schema.AgenticRoleTypeAssistant, ContentBlocks: []*schema.ContentBlock{schema.NewContentBlock(&schema.AssistantGenText{Text: msg.text})}})
 		default:
-			return nil, fmt.Errorf("不支持的消息角色 %q", msg.Role)
+			return nil, fmt.Errorf("不支持的消息角色 %q", msg.role)
 		}
 	}
 	return out, nil
