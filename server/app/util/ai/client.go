@@ -5,13 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/cloudwego/eino/adk"
+	"github.com/cloudwego/eino/adk/middlewares/skill"
 	"github.com/cloudwego/eino/components/tool"
 )
 
@@ -26,58 +26,65 @@ type Message struct {
 // Tool 是 Eino 原生工具接口。一个工具列表可同时使用 AgentTool 和已有的 Eino 工具。
 type Tool = tool.BaseTool
 
-// Request 描述本轮输入。History 按需重建含本轮消息的完整上下文。
-// OnText 接收目前已生成的公开正文，可直接替换界面中的上一版文本。
+// Request 描述本轮输入。Prompt 会作为用户消息追加到 Messages。
 type Request struct {
 	Model        string
 	Instructions string
-	PreviousID   string
+	Prompt       string
 	Messages     []Message
 	Tools        []Tool
-	History      func() ([]Message, error)
-	OnText       func(string)
-	OnExpired    func() error // 上一次回复已失效，调用方可清理已保存的 ID。
+	Skills       skill.Backend // 提供技能目录，模型选中技能后通过 Get 读取正文。
+	RunOptions   []adk.AgentRunOption
+	UseAgent     bool         // 即使没有工具或运行选项，也使用 Eino ADK。
+	OnText       func(string) // 接收当前已生成的完整正文。
+	Memory       Memory
 }
 
-// Response.ID 可用于续接支持服务端记忆的模型。
+// Memory 为自行管理会话的调用方提供服务端续接和历史回退。
+type Memory struct {
+	ResponseID  string
+	LoadHistory func(context.Context) ([]Message, error) // 只返回此前的消息。
+	OnExpired   func(context.Context) error              // 可选，通知调用方清理失效的响应 ID。
+}
+
+// Response 包含最终正文，以及上游允许续接时返回的响应 ID。
 type Response struct {
-	Text string
-	ID   string
+	Text       string
+	ResponseID string
 }
 
 // Client 可并发复用，配置在创建后保持固定。
 type Client struct {
 	config   Config
 	endpoint *url.URL
-	err      error
 	http     *http.Client
 	chatOnly atomic.Bool
 }
 
-func NewClient(config Config) *Client {
-	c := &Client{http: &http.Client{
+// NewClient 校验模型连接。只查询 Models 时可以省略默认模型。
+func NewClient(config Config) (*Client, error) {
+	config, endpoint, err := config.normalized()
+	if err != nil {
+		return nil, err
+	}
+	if endpoint == nil {
+		return nil, errors.New("请填写模型 Base URL")
+	}
+	return &Client{config: config, endpoint: endpoint, http: &http.Client{
 		Timeout:       3 * time.Minute,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
-	c.config, c.err = config.WithSettings(config.BaseURL, config.Model, &config.APIKey)
-	if c.err == nil && c.config.BaseURL != "" {
-		c.endpoint, c.err = c.config.endpoint()
-	}
-	return c
+	}}, nil
 }
 
 func (c *Client) ready() error {
-	if c.err != nil {
-		return c.err
-	}
-	if c.endpoint == nil {
-		return errors.New("请先配置 AI 模型地址和名称")
+	if c == nil || c.endpoint == nil {
+		return errors.New("请先创建模型客户端")
 	}
 	return nil
 }
 
 func (c *Client) authorize(req *http.Request) {
-	if c.config.Provider == "anthropic" {
+	if c.config.Provider == Anthropic {
 		req.Header.Set("anthropic-version", "2023-06-01")
 		if c.config.APIKey != "" {
 			req.Header.Set("x-api-key", c.config.APIKey)
@@ -87,30 +94,31 @@ func (c *Client) authorize(req *http.Request) {
 	}
 }
 
-// Complete 发送一轮对话；传入工具或原生运行选项时，由 Eino 自动执行工具并继续回答。
-func (c *Client) Complete(ctx context.Context, req Request, options ...adk.AgentRunOption) (Response, error) {
-	if len(req.Tools) != 0 || len(options) != 0 {
-		return c.RunAgent(ctx, req, options...)
-	}
+// Chat 发送一轮对话。传入工具或运行选项时自动使用 Eino ADK。
+func (c *Client) Chat(ctx context.Context, req Request) (Response, error) {
 	if err := c.ready(); err != nil {
 		return Response{}, err
 	}
-	model := c.config.Model
-	if req.Model != "" {
-		model = strings.TrimSpace(req.Model)
-		if model == "" || len(model) > 256 || strings.IndexFunc(model, unicode.IsControl) >= 0 {
-			return Response{}, errors.New("模型名称无效")
-		}
+	if err := ctx.Err(); err != nil {
+		return Response{}, err
 	}
-	history := sync.OnceValues(func() ([]Message, error) {
-		if req.History != nil {
-			return req.History()
-		}
-		return req.Messages, nil
-	})
+	name, err := c.config.modelName(req.Model)
+	if err != nil {
+		return Response{}, err
+	}
+	req.Model = name
+	if strings.TrimSpace(req.Prompt) != "" {
+		req.Messages = slices.Concat(req.Messages, []Message{{Role: "user", Content: req.Prompt}})
+	}
+	if len(req.Messages) == 0 {
+		return Response{}, errors.New("消息不能为空")
+	}
+	if req.UseAgent || len(req.Tools) != 0 || req.Skills != nil || len(req.RunOptions) != 0 {
+		return c.runAgent(ctx, req)
+	}
+	var last string
 	var onText func(string)
 	if req.OnText != nil {
-		var last string
 		var next time.Time
 		onText = func(text string) {
 			now := time.Now()
@@ -124,79 +132,79 @@ func (c *Client) Complete(ctx context.Context, req Request, options ...adk.Agent
 			}
 		}
 	}
-	var text, id string
-	var err error
-	if c.config.Provider == "anthropic" {
-		messages, err := history()
-		if err != nil {
-			return Response{}, err
+
+	// 同一轮最多读一次历史。Responses 续接成功时无需查询存储。
+	var result Response
+	previous := req.Memory.ResponseID
+	loadHistory := req.Memory.LoadHistory != nil
+	recoveringBadRequest := false
+	for {
+		chat := c.chatOnly.Load()
+		if loadHistory && (previous == "" || chat || c.config.Provider == Anthropic) {
+			req.Messages, err = req.withHistory(ctx)
+			if err != nil {
+				return Response{}, err
+			}
+			loadHistory = false
 		}
-		// Messages API 无服务端续接游标，模型返回的消息 ID 不能充当上一轮上下文。
-		text, err = c.anthropic(ctx, model, req.Instructions, messages, onText)
-		if err != nil {
-			return Response{}, err
-		}
-	} else {
-		useChat := c.chatOnly.Load()
-		if !useChat {
-			previous := req.PreviousID
-			var recoveringBadRequest bool
-			for {
-				input := req.Messages
-				if previous == "" {
-					input, err = history()
-					if err != nil {
-						return Response{}, err
-					}
-				}
-				text, id, err = c.responses(ctx, model, req.Instructions, previous, input, onText)
-				if errors.Is(err, errResponsesUnsupported) {
-					c.chatOnly.Store(true)
-					useChat = true
-				} else if previous != "" && errors.Is(err, errContinuationBadRequest) && req.History != nil {
-					// 通用 400 也可能是输入问题，先用完整历史验证，成功才清除旧游标。
-					previous = ""
-					recoveringBadRequest = true
-					continue
-				} else if previous != "" && errors.Is(err, errPreviousResponseMissing) {
-					if req.OnExpired != nil {
-						if e := req.OnExpired(); e != nil {
-							return Response{}, e
-						}
-					}
-					if req.History == nil {
-						return Response{}, err
-					}
-					previous = ""
-					continue
-				} else if err != nil {
-					return Response{}, err
-				} else if recoveringBadRequest && req.OnExpired != nil {
-					if e := req.OnExpired(); e != nil {
+		switch {
+		case c.config.Provider == Anthropic:
+			result.Text, err = c.anthropic(ctx, name, req.Instructions, req.Messages, onText)
+		case chat:
+			if req.Instructions != "" {
+				req.Messages = append([]Message{{Role: "system", Content: req.Instructions}}, req.Messages...)
+			}
+			result.Text, err = c.completions(ctx, name, req.Messages, onText)
+		default:
+			result.Text, result.ResponseID, err = c.responses(ctx, name, req.Instructions, previous, req.Messages, onText)
+			switch {
+			case errors.Is(err, errResponsesUnsupported):
+				c.chatOnly.Store(true)
+				continue
+			case previous != "" && errors.Is(err, errPreviousResponseMissing):
+				if req.Memory.OnExpired != nil {
+					if e := req.Memory.OnExpired(ctx); e != nil {
 						return Response{}, e
 					}
 				}
-				break
+				if req.Memory.LoadHistory != nil {
+					previous = ""
+					continue
+				}
+			case previous != "" && errors.Is(err, errContinuationBadRequest) && req.Memory.LoadHistory != nil:
+				// 通用 400 也可能来自输入，补发历史成功后再清理游标。
+				previous = ""
+				recoveringBadRequest = true
+				continue
+			case err == nil && recoveringBadRequest && req.Memory.OnExpired != nil:
+				err = req.Memory.OnExpired(ctx)
 			}
 		}
-		if useChat {
-			messages, err := history()
-			if err != nil {
-				return Response{}, err
-			}
-			if req.Instructions != "" {
-				messages = append([]Message{{Role: "system", Content: req.Instructions}}, messages...)
-			}
-			text, err = c.completions(ctx, model, messages, onText)
-			if err != nil {
-				return Response{}, err
-			}
+		if err != nil {
+			return Response{}, err
 		}
+		break
 	}
-	result := Response{Text: text, ID: id}
-	result.Text = result.VisibleText()
+	result.Text = result.visibleText()
 	if strings.TrimSpace(result.Text) == "" {
 		return Response{}, errors.New("模型回复为空")
 	}
+	if req.OnText != nil && result.Text != last {
+		req.OnText(result.Text)
+	}
 	return result, nil
+}
+
+func (r Request) withHistory(ctx context.Context) ([]Message, error) {
+	if r.Memory.LoadHistory == nil {
+		return r.Messages, nil
+	}
+	past, err := r.Memory.LoadHistory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(past) == 0 {
+		return r.Messages, nil
+	}
+	return slices.Concat(past, r.Messages), nil
 }

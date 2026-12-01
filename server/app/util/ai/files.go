@@ -1,12 +1,11 @@
 package ai
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,16 +14,55 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
+type localStorage struct {
+	mu         sync.Mutex
+	indexPath  string
+	sessionDir string
+	shards     map[string]*sessionFile
+	idle       *sessionFile
+	db         *bolt.DB
+}
+
+func newLocalStorage(directory, filename string) (*localStorage, error) {
+	const defaultFilename = "conversations.data"
+	if filename == "" {
+		filename = defaultFilename
+	}
+	if strings.EqualFold(filename, "sessions") || strings.HasSuffix(strings.ToLower(filename), ".sessions") {
+		return nil, errors.New("索引文件名与会话目录冲突")
+	}
+	if strings.TrimSpace(directory) == "" || !filepath.IsLocal(filename) || filename == "." ||
+		filepath.Base(filename) != filename || strings.ContainsAny(filename, `/\:<>"|?*`) ||
+		strings.IndexFunc(filename, unicode.IsControl) >= 0 || strings.TrimRight(filename, " .") != filename {
+		return nil, errors.New("请指定数据目录和有效的索引文件名")
+	}
+	indexPath := filepath.Join(directory, filename)
+	sessionDir := indexPath + ".sessions"
+	if filename == defaultFilename {
+		sessionDir = filepath.Join(directory, "sessions")
+	}
+	return &localStorage{indexPath: indexPath, sessionDir: sessionDir, shards: make(map[string]*sessionFile)}, nil
+}
+
+func (m *localStorage) close() {
+	for _, file := range m.shards {
+		_ = file.db.Close()
+	}
+	if m.db != nil {
+		_ = m.db.Close()
+	}
+}
+
 type sessionFile struct {
 	id    string
 	path  string
 	users int
-	once  sync.Once
+	mu    sync.Mutex
 	db    *bolt.DB
 	err   error
 }
 
-func (m *Manager) sessionPath(id string) (string, error) {
+func (m *localStorage) sessionPath(id string) (string, error) {
 	if id == "" || len(id) > 128 || !filepath.IsLocal(id) || strings.IndexFunc(id, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_')
 	}) >= 0 {
@@ -33,66 +71,83 @@ func (m *Manager) sessionPath(id string) (string, error) {
 	return filepath.Join(m.sessionDir, id+".data"), nil
 }
 
-// openFiles 准备索引和该索引专用的会话目录。
-func (m *Manager) openFiles() error {
-	name := m.filename
-	if strings.EqualFold(name, "sessions") || strings.HasSuffix(strings.ToLower(name), ".sessions") {
-		return errors.New("索引文件名与会话目录冲突")
-	}
-	if m.directory == "" || !filepath.IsLocal(name) || name == "." || filepath.Base(name) != name || strings.ContainsAny(name, `/\:<>"|?*`) || strings.IndexFunc(name, unicode.IsControl) >= 0 || strings.TrimRight(name, " .") != name {
-		return errors.New("请指定数据目录和有效的索引文件名")
-	}
-	path := filepath.Join(m.directory, name)
-	dir := path + ".sessions"
-	if name == "conversations.data" {
-		dir = filepath.Join(m.directory, "sessions")
-	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	db, err := bolt.Open(path, 0600, &bolt.Options{Timeout: time.Second})
-	if err != nil {
-		return fmt.Errorf("打开会话索引失败: %w", err)
-	}
-	m.db, m.sessionDir = db, dir
-	return nil
-}
-
-// acquire 登记事务并保留分库，阻止 Close 和空闲回收提前释放句柄。
-func (m *Manager) acquire(id string) (*bolt.DB, *sessionFile, error) {
+// openIndex 在首次访问时打开索引。已迁移的文件只需一个读事务。
+func (m *localStorage) openIndex() (*bolt.DB, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed {
-		return nil, nil, errors.New("会话管理器已关闭")
+	if m.db != nil {
+		return m.db, nil
 	}
-	if m.openError != nil {
-		return nil, nil, m.openError
+	if err := os.MkdirAll(m.sessionDir, 0700); err != nil {
+		return nil, err
 	}
-	if m.db == nil {
-		if err := m.openFiles(); err != nil {
-			return nil, nil, err
-		}
+	db, err := bolt.Open(m.indexPath, 0600, &bolt.Options{Timeout: time.Second})
+	if err != nil {
+		return nil, fmt.Errorf("打开会话索引失败: %w", err)
 	}
-	var file *sessionFile
-	if id != "" {
-		file = m.shards[id]
-		if file == nil {
-			path, err := m.sessionPath(id)
+	var indexed bool
+	err = db.View(func(tx *bolt.Tx) error {
+		indexed = tx.Bucket([]byte(orderBucket)) != nil
+		return nil
+	})
+	if err == nil && !indexed {
+		err = db.Update(func(tx *bolt.Tx) error {
+			order, err := tx.CreateBucket([]byte(orderBucket))
 			if err != nil {
-				return nil, nil, err
+				return err
 			}
-			file = &sessionFile{id: id, path: path}
-			m.shards[id] = file
-		} else if m.idle == file {
-			m.idle = nil
-		}
-		file.users++
+			sessions := tx.Bucket([]byte(sessionBucket))
+			if sessions == nil {
+				return nil
+			}
+			return sessions.ForEach(func(_, raw []byte) error {
+				var record Session
+				if err := json.Unmarshal(raw, &record); err != nil {
+					return err
+				}
+				return order.Put(record.orderKey(), nil)
+			})
+		})
 	}
-	m.transactions.Add(1)
-	return m.db, file, nil
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("初始化会话排序索引失败: %w", err)
+	}
+	m.db = db
+	return db, nil
 }
 
-func (m *Manager) release(file *sessionFile) {
+func (m *localStorage) indexStore(write bool, fn func(*bolt.Tx) error) error {
+	db, err := m.openIndex()
+	if err != nil {
+		return err
+	}
+	if write {
+		return db.Update(fn)
+	}
+	return db.View(fn)
+}
+
+// acquire 复用已打开的会话。只在首次访问分库时检查路径。
+func (m *localStorage) acquire(id string) (*sessionFile, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	file := m.shards[id]
+	if file == nil {
+		path, err := m.sessionPath(id)
+		if err != nil {
+			return nil, err
+		}
+		file = &sessionFile{id: id, path: path}
+		m.shards[id] = file
+	} else if m.idle == file {
+		m.idle = nil
+	}
+	file.users++
+	return file, nil
+}
+
+func (m *localStorage) release(file *sessionFile) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	file.users--
@@ -111,113 +166,83 @@ func (m *Manager) release(file *sessionFile) {
 	m.idle = file
 }
 
-func (m *Manager) transaction(id string, write bool, fn func(*bolt.Tx) error) error {
-	db, file, err := m.acquire(id)
+type sessionMode uint8
+
+const (
+	readSession   sessionMode = iota
+	updateSession             // 分库不存在时跳过。
+	writeSession              // 按需创建分库。
+)
+
+// open 同一分库共享打开结果。等待文件锁时，其他分库仍可用。
+func (file *sessionFile) open(mode sessionMode) (*bolt.DB, error) {
+	file.mu.Lock()
+	defer file.mu.Unlock()
+	if file.db == nil && file.err == nil {
+		opts := bolt.Options{Timeout: time.Second}
+		if mode != writeSession {
+			opts.OpenFile = func(path string, flag int, perm os.FileMode) (*os.File, error) {
+				return os.OpenFile(path, flag&^os.O_CREATE, perm)
+			}
+		}
+		file.db, file.err = bolt.Open(file.path, 0600, &opts)
+		if mode != writeSession && errors.Is(file.err, os.ErrNotExist) {
+			file.err = nil // 空会话只有索引，首条消息仍可创建分库。
+		}
+	}
+	return file.db, file.err
+}
+
+func (m *localStorage) sessionStore(id string, mode sessionMode, fn func(*bolt.Tx) error) error {
+	file, err := m.acquire(id)
 	if err != nil {
 		return err
 	}
-	defer m.transactions.Done()
-	if file != nil {
-		defer m.release(file)
-		// 打开同一分库的调用共享结果；等待文件锁期间其他会话仍可使用管理器。
-		file.once.Do(func() {
-			file.db, file.err = bolt.Open(file.path, 0600, &bolt.Options{Timeout: time.Second})
-		})
-		if file.err != nil {
-			return fmt.Errorf("打开会话文件失败: %w", file.err)
+	defer m.release(file)
+	db, err := file.open(mode)
+	if err != nil {
+		return fmt.Errorf("打开会话文件失败: %w", err)
+	}
+	if db == nil {
+		return nil
+	}
+	if mode == readSession {
+		return db.View(fn)
+	}
+	return db.Update(fn)
+}
+
+// delete 在持有管理器存储写锁时删除会话。以索引中的精确 ID 定位分库。
+func (m *localStorage) delete(id string) error {
+	path, err := m.sessionPath(id)
+	if err != nil {
+		return err
+	}
+	return m.indexStore(true, func(tx *bolt.Tx) error {
+		sessions := tx.Bucket([]byte(sessionBucket))
+		if sessions == nil {
+			return nil
 		}
-		db = file.db
-	}
-	if write {
-		return db.Update(fn)
-	}
-	return db.View(fn)
-}
-
-func (m *Manager) sessionStore(id string, write bool, fn func(*bolt.Tx) error) error {
-	if id == "" {
-		return errors.New("会话标识无效")
-	}
-	return m.transaction(id, write, fn)
-}
-
-// ViewSessionData 在指定会话的文件中读取业务数据。
-func (m *Manager) ViewSessionData(id string, fn func(*bolt.Tx) error) error {
-	m.sessionMu.RLock()
-	defer m.sessionMu.RUnlock()
-	return m.sessionStore(id, false, fn)
-}
-
-// UpdateSessionData 在指定会话的文件中更新业务数据。
-func (m *Manager) UpdateSessionData(id string, fn func(*bolt.Tx) error) error {
-	m.sessionMu.RLock()
-	defer m.sessionMu.RUnlock()
-	return m.sessionStore(id, true, fn)
-}
-
-// Delete 删除会话索引及分库文件。重复删除安全，正在回复的会话需先结束 Chat。
-func (m *Manager) Delete(id string) error {
-	return m.removeSessionFile(id, true)
-}
-
-// ClearSessionData 清空会话分库，保留索引中的名称和时间。下次写入时再创建文件。
-func (m *Manager) ClearSessionData(id string) error {
-	return m.removeSessionFile(id, false)
-}
-
-func (m *Manager) removeSessionFile(id string, deleteIndex bool) error {
-	m.sessionMu.Lock()
-	defer m.sessionMu.Unlock()
-	return m.transaction("", deleteIndex, func(tx *bolt.Tx) error {
-		path, err := m.sessionPath(id)
-		if err != nil {
+		raw := sessions.Get([]byte(id))
+		if raw == nil {
+			return nil
+		}
+		var record Session
+		if err := json.Unmarshal(raw, &record); err != nil {
 			return err
 		}
-		sessions := tx.Bucket([]byte(sessionBucket))
-		if sessions == nil || sessions.Get([]byte(id)) == nil {
-			if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-				return nil
-			} else if err != nil {
-				return err
-			}
-			// 无索引的业务会话以真实文件名为准，避免大小写别名删除其他会话。
-			dir, err := os.Open(m.sessionDir)
-			if err != nil {
-				return err
-			}
-			defer dir.Close()
-			name := filepath.Base(path)
-			for {
-				names, err := dir.Readdirnames(128)
-				if slices.Contains(names, name) {
-					break
-				}
-				if errors.Is(err, io.EOF) {
-					return nil
-				}
-				if err != nil {
-					return err
-				}
-			}
-		}
-		m.mu.Lock()
-		if m.active[id] != nil {
-			m.mu.Unlock()
-			return errors.New("会话正在回复，请结束后再操作")
+		if err := tx.Bucket([]byte(orderBucket)).Delete(record.orderKey()); err != nil {
+			return err
 		}
 		if file := m.shards[id]; file != nil {
-			delete(m.shards, id)
-			m.idle = nil
-			err = file.db.Close()
-		}
-		m.mu.Unlock()
-		if err != nil {
-			return err
-		}
-		if deleteIndex && sessions != nil {
-			if err := sessions.Delete([]byte(id)); err != nil {
+			if err := file.db.Close(); err != nil {
 				return err
 			}
+			delete(m.shards, id)
+			m.idle = nil
+		}
+		if err := sessions.Delete([]byte(id)); err != nil {
+			return err
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err

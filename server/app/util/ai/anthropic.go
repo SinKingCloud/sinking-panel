@@ -47,18 +47,20 @@ func (c *Client) anthropic(ctx context.Context, model, instructions string, mess
 func (s responseStream) anthropic() (string, error) {
 	var text strings.Builder
 	var reason string
+	type messageEvent struct {
+		Type    string
+		Content struct{ Type, Text string } `json:"content_block"`
+		Delta   struct {
+			Type, Text string
+			Reason     string `json:"stop_reason"`
+		}
+	}
+	var item messageEvent
 	for data, err := range s.events() {
 		if err != nil {
 			return "", err
 		}
-		var item struct {
-			Type    string
-			Content struct{ Type, Text string } `json:"content_block"`
-			Delta   struct {
-				Type, Text string
-				Reason     string `json:"stop_reason"`
-			}
-		}
+		item = messageEvent{}
 		if json.Unmarshal(data, &item) != nil {
 			return "", errors.New("模型返回了无效的流式响应")
 		}

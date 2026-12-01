@@ -32,8 +32,12 @@ func (c *Client) Models(ctx context.Context) ([]string, error) {
 		return nil, errors.New("获取模型列表失败，请检查模型地址和网络连接")
 	}
 	defer resp.Body.Close()
+	var defaults []string
+	if model != "" {
+		defaults = []string{model}
+	}
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
-		return []string{model}, nil
+		return defaults, nil
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("获取模型列表失败，服务返回 HTTP %d", resp.StatusCode)
@@ -50,14 +54,14 @@ func (c *Client) Models(ctx context.Context) ([]string, error) {
 		}
 		return nil, errors.New("模型列表数据无效")
 	}
-	ids := make([]string, 1, len(result.Data)+1)
-	ids[0] = model
+	ids := make([]string, 0, len(result.Data)+len(defaults))
+	ids = append(ids, defaults...)
 	for _, item := range result.Data {
 		id := strings.TrimSpace(item.ID)
 		if id != "" && id != model && len(id) <= 256 && strings.IndexFunc(id, unicode.IsControl) < 0 {
 			ids = append(ids, id)
 		}
 	}
-	slices.Sort(ids[1:])
+	slices.Sort(ids[len(defaults):])
 	return slices.Compact(ids), nil
 }

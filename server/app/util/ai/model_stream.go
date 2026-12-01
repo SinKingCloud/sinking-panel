@@ -10,8 +10,8 @@ import (
 	"strings"
 )
 
-// VisibleText 返回可展示的正文，过滤模型内嵌的思考区块。
-func (r Response) VisibleText() string {
+// visibleText 返回可展示的正文，过滤模型内嵌的思考区块。
+func (r Response) visibleText() string {
 	var prefix textPrefix
 	text := prefix.stripThinking(r.Text)
 	// 最终答复可能保留在会话中。短正文独立存储后，大段隐藏前缀即可释放。
@@ -84,6 +84,19 @@ func (s responseStream) appendText(text *strings.Builder, delta string) error {
 func (s responseStream) completions() (string, error) {
 	var content strings.Builder
 	stopped := false
+	type completionChoice struct {
+		Index int `json:"index"`
+		Delta struct {
+			Content string `json:"content"`
+		} `json:"delta"`
+		FinishReason string `json:"finish_reason"`
+	}
+	type completionChunk struct {
+		Error   json.RawMessage    `json:"error"`
+		Choices []completionChoice `json:"choices"`
+	}
+	var chunk completionChunk
+	var choices [1]completionChoice
 	for data, err := range s.events() {
 		if err != nil {
 			return "", err
@@ -91,16 +104,9 @@ func (s responseStream) completions() (string, error) {
 		if string(data) == "[DONE]" {
 			return content.String(), nil
 		}
-		var chunk struct {
-			Error   json.RawMessage `json:"error"`
-			Choices []struct {
-				Index int `json:"index"`
-				Delta struct {
-					Content string `json:"content"`
-				} `json:"delta"`
-				FinishReason string `json:"finish_reason"`
-			} `json:"choices"`
-		}
+		// 正常事件只有一个选项；清空可选字段，避免沿用上一片的正文和停止原因。
+		choices[0] = completionChoice{}
+		chunk = completionChunk{Choices: choices[:0]}
 		if json.Unmarshal(data, &chunk) != nil || chunk.Error != nil && string(chunk.Error) != "null" || len(chunk.Choices) > 1 {
 			return "", errors.New("模型返回了无效的流式响应")
 		}

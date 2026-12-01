@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/cloudwego/eino-ext/components/model/agenticclaude"
 	"github.com/cloudwego/eino-ext/components/model/agenticopenai"
@@ -21,22 +20,20 @@ import (
 
 // AgentModel 返回当前连接的原生 Eino 模型，可直接用于 ADK、Graph、Middleware 或 CheckPoint。
 func (c *Client) AgentModel(ctx context.Context, name string) (model.AgenticModel, error) {
+	if err := c.ready(); err != nil {
+		return nil, err
+	}
+	name, err := c.config.modelName(name)
+	if err != nil {
+		return nil, err
+	}
 	return c.agentModel(ctx, name, c.chatOnly.Load())
 }
 
 func (c *Client) agentModel(ctx context.Context, name string, chat bool) (model.AgenticModel, error) {
-	if err := c.ready(); err != nil {
-		return nil, err
-	}
-	if name == "" {
-		name = c.config.Model
-	}
-	if strings.TrimSpace(name) == "" || len(name) > 256 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
-		return nil, errors.New("模型名称无效")
-	}
 	httpClient := *c.http
 	httpClient.Transport = agentTransport{c}
-	if c.config.Provider == "anthropic" {
+	if c.config.Provider == Anthropic {
 		// Claude SDK 在发送前要求凭据。无鉴权网关使用占位值，transport 只发送面板配置的凭据。
 		key := c.config.APIKey
 		if key == "" {
@@ -126,7 +123,7 @@ func (t agentTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return resp, nil
 	}
 	req = req.Clone(req.Context())
-	if c.config.Provider == "anthropic" {
+	if c.config.Provider == Anthropic {
 		// Claude SDK 自行附加 /v1/messages，面板的 BaseURL 已是完整 API 前缀。
 		req.URL = c.endpoint.JoinPath("messages")
 	}
@@ -204,7 +201,8 @@ type agentTurn struct {
 	result               Response
 	client               *Client
 	name, previous       string
-	chat, expanded       bool
+	chat                 bool
+	replayThrough        int // 此位置之前的续接 ID 已失效，之后成功生成的 ID 仍交给 SDK 使用。
 	noStream             bool
 	httpState            *agentHTTPState
 	adapter              model.AgenticModel
@@ -255,10 +253,10 @@ func (m *agentTurn) call(ctx context.Context, input []*schema.AgenticMessage, st
 		in := input
 		options := opts
 		if m.httpState != nil && m.httpState.noStore.Load() && m.history != nil {
-			m.expanded = true
+			m.replayThrough = len(input)
 			m.previous = ""
 		}
-		if m.expanded {
+		if m.replayThrough > 0 {
 			past, err := m.history()
 			if err != nil {
 				return nil, err
@@ -271,8 +269,9 @@ func (m *agentTurn) call(ctx context.Context, input []*schema.AgenticMessage, st
 			in = make([]*schema.AgenticMessage, 0, len(input)-m.prefix+len(past))
 			in = append(in, input[:n]...)
 			in = append(in, past...)
-			for _, item := range input[n+m.prefix:] {
-				if !m.chat && item.Extra != nil {
+			for i := n + m.prefix; i < len(input); i++ {
+				item := input[i]
+				if !m.chat && i < m.replayThrough && item.Extra != nil {
 					// Responses 历史重建时跳过旧游标，保留原始消息供 ADK 使用。
 					copy := *item
 					copy.Extra = nil
@@ -324,17 +323,19 @@ func (m *agentTurn) call(ctx context.Context, input []*schema.AgenticMessage, st
 			m.noStream = true
 			continue
 		}
-		if !m.chat && m.client.config.Provider != "anthropic" {
+		if !m.chat && m.client.config.Provider != Anthropic {
 			switch {
 			case errors.Is(state.failure, errResponsesUnsupported):
 				m.chat = true
 				m.adapter = nil
 				m.client.chatOnly.Store(true)
-				m.expanded = m.history != nil
+				if m.history != nil {
+					m.replayThrough = len(input)
+				}
 				m.previous = ""
 				continue
-			case !m.expanded && m.history != nil && (errors.Is(state.failure, errPreviousResponseMissing) || (m.previous != "" || len(input) > m.prefix+m.instructions) && errors.Is(state.failure, errContinuationBadRequest)):
-				m.expanded = true
+			case m.replayThrough < len(input) && m.history != nil && (errors.Is(state.failure, errPreviousResponseMissing) || (m.previous != "" || len(input) > m.prefix+m.instructions) && errors.Is(state.failure, errContinuationBadRequest)):
+				m.replayThrough = len(input)
 				m.previous = ""
 				continue
 			}
@@ -413,7 +414,7 @@ func (m *agentTurn) checked(src *schema.StreamReader[*schema.AgenticMessage]) *s
 		}
 		// ADK 可能在推送事件前就开始工具调用。先发布本条消息最后一段，再允许工具执行。
 		publish()
-		m.result = Response{Text: text.String(), ID: responseID}
+		m.result = Response{Text: text.String(), ResponseID: responseID}
 		return nil, io.EOF
 	}))
 }

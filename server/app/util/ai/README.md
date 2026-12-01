@@ -1,238 +1,519 @@
 # AI 对话
 
-`server/app/util/ai` 在 Go 进程内使用 Eino ADK 调用模型工具，通过 bbolt 保存多个会话。面板的 SSH、审批、日志以及配置读取由业务层接入。
+`server/app/util/ai` 支持 OpenAI、Anthropic 和兼容网关。按使用场景选择入口。
 
-## 开始对话
+| 场景 | 入口 |
+| --- | --- |
+| 单次提问、流式回复、查询模型 | [Client](#模型客户端) |
+| 将多个会话保存在本地目录 | [Manager](#使用本地会话) |
+| 使用业务已有的数据库和 repo | [ManagerOptions.Storage](#使用业务数据库) |
+| 给模型添加工具或直接调用 Eino | [工具示例](#接入-eino-工具) |
+| 让模型按需读取技能说明 | [技能目录](#注册技能) |
+
+## 模型客户端
+
+### OpenAI 单次问答
+
+这个程序读取环境变量 `OPENAI_API_KEY` 和 `OPENAI_MODEL`，输出最终回复。常驻服务可以复用同一个客户端。后续代码片段沿用导入路径 `server/app/util/ai`。
 
 ```go
-package conversation
+package main
 
 import (
 	"context"
+	"fmt"
+	"log"
 	"os"
 
 	"server/app/util/ai"
 )
 
-func firstTurn(ctx context.Context, directory, question string) (string, string, error) {
-	m := ai.NewManager(directory)
-	defer m.Close()
-
-	err := m.SetConfig(ai.Config{
-		BaseURL: "https://api.openai.com/v1",
-		Model:   os.Getenv("AI_MODEL"),
-		APIKey:  os.Getenv("AI_API_KEY"),
+func main() {
+	client, err := ai.NewClient(ai.Config{
+		Provider: ai.OpenAI,
+		BaseURL:  "https://api.openai.com/v1",
+		Model:    os.Getenv("OPENAI_MODEL"),
+		APIKey:   os.Getenv("OPENAI_API_KEY"),
 	})
 	if err != nil {
-		return "", "", err
+		log.Fatal(err)
 	}
-	session, err := m.Create("")
+	reply, err := client.Chat(context.Background(), ai.Request{Prompt: "用一句话解释什么是事务。"})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(reply.Text)
+}
+```
+
+`Provider` 留空时使用 OpenAI 协议。客户端优先请求 Responses，网关明确表示不支持时会切换到 Chat Completions。`BaseURL` 填 API 前缀。远程地址使用 HTTPS，本机回环地址也支持 HTTP。
+
+### Anthropic 单次问答
+
+直连 Anthropic 时使用 `ai.Anthropic`，客户端会请求 Messages 接口。`ANTHROPIC_MODEL` 填服务商提供的模型名。
+
+```go
+func askClaude(ctx context.Context, question string) (string, error) {
+	client, err := ai.NewClient(ai.Config{
+		Provider: ai.Anthropic,
+		BaseURL:  "https://api.anthropic.com/v1",
+		Model:    os.Getenv("ANTHROPIC_MODEL"),
+		APIKey:   os.Getenv("ANTHROPIC_API_KEY"),
+	})
+	if err != nil {
+		return "", err
+	}
+	reply, err := client.Chat(ctx, ai.Request{Prompt: question})
+	return reply.Text, err
+}
+```
+
+### 查询可选模型
+
+只列模型时可以省略默认模型。选中后，用下一例的 `Request.Model` 指定当轮模型。
+
+```go
+func listModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
+	client, err := ai.NewClient(ai.Config{BaseURL: baseURL, APIKey: apiKey})
+	if err != nil {
+		return nil, err
+	}
+	return client.Models(ctx)
+}
+```
+
+### 更新模型配置
+
+设置表单可以用 `Config.WithSettings` 校验新值，再用返回的配置创建客户端。`key` 传 `nil` 时，只在地址同源时沿用原密钥。要清空密钥，传入指向空字符串的指针。
+
+```go
+func changeModel(current ai.Config, selected string) (*ai.Client, error) {
+	updated, err := current.WithSettings(current.BaseURL, selected, nil)
+	if err != nil {
+		return nil, err
+	}
+	return ai.NewClient(updated)
+}
+```
+
+### 流式回复、已有消息和指定模型
+
+`Messages` 按时间正序传入，`Prompt` 会自动追加为最后一条用户消息。`OnText` 收到的是截至当前的正文，适合直接替换界面上的草稿。下面的 `showDraft` 是调用方的界面更新函数。
+
+```go
+func streamAnswer(ctx context.Context, client *ai.Client, selected string, showDraft func(string)) (string, error) {
+	reply, err := client.Chat(ctx, ai.Request{
+		Model:        selected,
+		Instructions: "用中文回答，每个示例限一句话。",
+		Messages: []ai.Message{
+			{Role: "user", Content: "事务有哪些特性？"},
+			{Role: "assistant", Content: "原子性、一致性、隔离性和持久性。"},
+		},
+		Prompt: "举一个原子性的例子。",
+		OnText: showDraft,
+	})
+	return reply.Text, err
+}
+```
+
+## 使用本地会话
+
+### 创建、续聊和关闭
+
+同一管理器可服务多个会话。连续调用 `Chat` 时传同一个 `session.ID` 即可。再次运行程序时，用同一目录、索引文件名和已保存的 ID 打开已有会话。
+
+```go
+func localChat(ctx context.Context, client *ai.Client, dir string) (string, string, error) {
+	manager, err := ai.NewManager(ai.ManagerOptions{Directory: dir, Client: client})
 	if err != nil {
 		return "", "", err
 	}
-	answer, err := m.Chat(ctx, session.ID, question)
+	defer manager.Close()
+
+	session, err := manager.Create("")
+	if err != nil {
+		return "", "", err
+	}
+	if _, err := manager.Chat(ctx, session.ID, ai.ChatRequest{Prompt: "我的项目叫海星。"}); err != nil {
+		return session.ID, "", err
+	}
+	answer, err := manager.Chat(ctx, session.ID, ai.ChatRequest{Prompt: "我的项目叫什么？"})
 	return session.ID, answer, err
 }
 ```
 
-设置环境变量 `AI_MODEL` 和 `AI_API_KEY` 后，调用 `firstTurn(ctx, "./data/ai", "帮我整理本周的发布记录")`。返回值依次为会话 ID、回答和错误。请保存会话 ID 供追问使用。即使首轮请求失败，已经创建的会话也可凭 ID 重试。
+文件在首次访问时打开。默认索引为 `conversations.data`，每个会话的消息存入 `sessions/<会话 ID>.data`。同一目录需要多套独立会话时，可设置 `ai.ManagerOptions{Directory: dir, Filename: "support.data", Client: client}`，对应的消息目录为 `support.data.sessions/`。
 
-常驻服务可在启动时为每个索引创建一个 Manager，让所有请求复用它，在退出时调用 `Close()` 释放文件。模型连接配置只驻留内存，重启后再次调用 `SetConfig`。创建会话、改名和查阅本地历史都可以在配置模型之前执行。
+### 切换客户端或模型
 
-## 使用 Eino 工具
-
-对已初始化的 Manager，在 `ChatOptions.Tools` 中传入 Go 函数即可开始工具对话。例如让用户查询本程序的 Go 版本，工具只需返回 `runtime.Version()`。
+`ChatRequest.Client` 覆盖本轮客户端，`Model` 覆盖该客户端的默认模型。`Context` 随本轮发送，历史中保存用户提问和最终回答。切换服务或账户后，后续请求使用新的模型上下文。
 
 ```go
-version := ai.AgentTool{
-	Name:        "go_version",
-	Description: "读取当前程序使用的 Go 版本",
-	Run: func(ctx context.Context, args map[string]string) (string, error) {
-		return runtime.Version(), nil
-	},
-}
-return m.Chat(ctx, session.ID, "这个程序用的是什么版本的 Go？", ai.ChatOptions{
-	Tools: []ai.Tool{version},
-})
-```
-
-同一个 `session.ID` 可用于后续追问。工具由模型按需调用，Eino 把调用结果关联到对应步骤并继续生成回答。模型网关需要支持工具调用。面板助手的运行记录和 SSH 输出由业务层单独落盘。
-
-| 使用场景 | 入口 |
-| --- | --- |
-| 保存会话并使用已有 Eino 工具 | 将已有的 `[]tool.BaseTool` 直接传给 `ChatOptions.Tools`。也可以用 `[]ai.Tool{version, nativeTool}` 混合使用。 |
-| 业务自行管理会话、取消和工具授权 | `client.Complete(ctx, ai.Request{Messages: messages, Tools: tools})`，通过 `OnText` 接收公开正文，通过 `History` 按需恢复历史。 |
-| 向工具传递会话变量或监听运行事件 | `client.RunAgent(ctx, req, adk.WithSessionValues(values), adk.WithCallbacks(handler))`。持久化对话使用 `ChatOptions.RunOptions` 传入相同选项。 |
-| 自定义 Eino 中间件、检查点、运行选项和原始事件 | `client.AgentModel(ctx, modelName)` 返回原生 `model.AgenticModel`，可交给 `adk.NewTypedChatModelAgent` 和 `adk.NewTypedRunner`。留空模型名称使用连接中的默认模型。 |
-
-需要自行消费事件时，可以直接使用 Eino 的 Runner。例如在已有的 `client` 上创建一个原生 Runner：
-
-```go
-model, err := client.AgentModel(ctx, "")
-if err != nil {
-	return err
-}
-agent, err := adk.NewTypedChatModelAgent(ctx, &adk.TypedChatModelAgentConfig[*schema.AgenticMessage]{
-	Name:  "assistant",
-	Model: model,
-})
-if err != nil {
-	return err
-}
-runner := adk.NewTypedRunner(adk.TypedRunnerConfig[*schema.AgenticMessage]{Agent: agent})
-events := runner.Query(ctx, "介绍一下你可以做什么")
-for event, ok := events.Next(); ok; event, ok = events.Next() {
-	if event.Err != nil {
-		return event.Err
-	}
-	// 在这里处理 Eino 原生事件。
+func askWithContext(ctx context.Context, manager *ai.Manager, id string, client *ai.Client, model string) (string, error) {
+	return manager.Chat(ctx, id, ai.ChatRequest{
+		Client:       client,
+		Model:        model,
+		Instructions: "只根据本轮提供的资料回答。",
+		Context:      []ai.Message{{Role: "user", Content: "发布记录：本次发布版本为 2.1。"}},
+		Prompt:       "这次发布的版本是多少？",
+	})
 }
 ```
 
-完整的原生配置和事件接口见 [Eino ADK](https://www.cloudwego.io/zh/docs/eino/overview/eino_adk_quickstart/)。
+### 列表、详情与重命名
 
-## 存储位置
-
-面板使用工具包的默认索引名 `conversations.data`。
-
-- `data/ai/conversations.data` 保存会话标题、创建和更新时间，以及业务共享数据。列出会话时只读索引。
-- `data/ai/sessions/<会话 ID>.data` 保存消息、模型续接信息和业务记录。创建会话和查询新会话的历史仅使用索引；首轮问答成功，或业务通过 `ViewSessionData`、`UpdateSessionData` 访问分库时，管理器才会创建文件。面板默认会话使用 `default.data`。
-
-管理器保留索引文件和最近使用的一个空闲会话文件。并发事务各自持有正在访问的文件，完成后会释放多余的文件映射。面板助手将已结束的工具输出落盘，打开对应会话时再读取。
-
-独立使用工具包时，可通过第二个参数指定索引名。例如，`ai.NewManager("./data/ai", "assistant.data")` 使用 `assistant.data` 和 `assistant.data.sessions/`。同一目录中的自定义索引各自保存会话。索引名使用单个文件名，`sessions` 和以 `.sessions` 结尾的名称是保留名。
-
-## 模型地址
-
-`BaseURL` 填 API 前缀，客户端会在它后面追加接口路径。官方地址需包含 `/v1`，使用中转网关时填写网关实际暴露的前缀。
-
-| `Provider` | `BaseURL` 示例 | 发送消息 | 获取模型 |
-| --- | --- | --- | --- |
-| `openai` 或留空 | `https://api.openai.com/v1` | `responses`，上游不支持时使用 `chat/completions` | `models` |
-| `anthropic` | `https://api.anthropic.com/v1` | `messages` | `models` |
-
-单次请求可直接用 `ai.NewClient(config).Complete(ctx, ai.Request{Messages: messages})`，其中 `messages` 为 `[]ai.Message`。可用模型由 `client.Models(ctx)` 查询。
-
-`Manager.Chat` 和 `Client.Complete` 都会在传入工具或 Eino 运行选项时启用 ADK。若要在纯文本对话中也使用原生 Agent，可将同一个 `ai.Request` 传给 `Client.RunAgent`。
-
-## 创建、列出和重命名会话
-
-`m.Create(title)` 返回 `ai.Session`。其中 `ID` 用于后续操作，`Title` 用于显示，`CreatedAt` 和 `UpdatedAt` 是 Unix 毫秒时间戳。传空标题时，首次成功的 `Chat` 会用本轮提问补齐标题。
-
-列表页调用 `m.Sessions()` 可一次读取全部摘要，按 `UpdatedAt` 从新到旧排列，同一毫秒内按 ID 升序排列。详情页和改名后的界面可调用 `m.Session(id)` 读回单个摘要。以下函数可放入前例的 `conversation` 包。
+会话按最近更新时间倒序分页。第一页传空字符串，后续将返回的 `NextCursor` 原样传回，每页可取 1 到 100 个。用 `Rename` 更新标题，用 `Session` 读取该条摘要。
 
 ```go
-func renameSession(m *ai.Manager, id, title string) (ai.Session, error) {
-	if err := m.Rename(id, title); err != nil {
-		return ai.Session{}, err
-	}
-	return m.Session(id)
-}
-```
-
-`Rename` 用于显式改名，先去掉标题首尾空白，空标题返回错误，超过 80 个 Unicode 码点的标题自动截断。成功后同时更新 `UpdatedAt`。业务自行记录一轮活动时可调用 `m.Touch(id, suggestedTitle)` 更新活动时间，它只在原有标题为空时补上建议标题。两个方法都要求 ID 已存在于会话索引中。
-
-## 重启后续聊与流式显示
-
-旧 Manager 关闭后，使用相同的目录和索引名重新打开存储，把之前保存的 ID 交给 `Chat`。同一进程内追问可直接复用已配置的 Manager。不同会话可并发对话，同一会话在上一轮结束前再次调用 `Chat` 会收到错误。
-
-```go
-func resume(ctx context.Context, directory, id, question string, config ai.Config, render func(string)) (string, error) {
-	m := ai.NewManager(directory)
-	defer m.Close()
-	if err := m.SetConfig(config); err != nil {
-		return "", err
-	}
-	answer, err := m.Chat(ctx, id, question, ai.ChatOptions{OnText: render})
-	if err != nil {
-		return "", err
-	}
-	if render != nil {
-		render(answer)
-	}
-	return answer, nil
-}
-```
-
-`OnText` 的参数是到目前为止生成的完整公开正文。界面每次用它替换草稿，结束后用 `Chat` 返回的最终回答覆盖最后一次预览。调用方也可以传 `nil`，只取最终回答。
-
-成功的一轮会在同一事务中保存问题、回答和模型续接游标。服务端支持续接时，下一轮只发送本轮消息和上一条响应 ID。如果该 ID 过期，或续接遇到通用 HTTP 400，客户端会读取近期历史重试一次。服务端返回 `store: false`、使用 Chat Completions 或 Anthropic Messages 时，靠本地历史续聊，最多读取最近 32 条消息。更改模型服务地址或协议会从当前问题开始新的模型上下文，本地历史仍可翻阅。
-
-## 按页读取历史
-
-`History(id, before, limit)` 按消息条数分页，一轮成功问答占两条。`limit` 取 1 到 100，`before = 0` 表示最新页。每页按时间正序返回，`entry.Role` 和 `entry.Content` 分别给出角色和正文。向前翻页时传入当前页第一条的 `Seq`，下一页只包含更早的消息。
-
-```go
-func visitHistory(m *ai.Manager, id string, visit func([]ai.Entry) error) error {
-	const pageSize = 20
-	var before uint64
+func listSessions(manager *ai.Manager) error {
+	var cursor string
 	for {
-		page, err := m.History(id, before, pageSize)
+		page, err := manager.Sessions(cursor, 20)
 		if err != nil {
 			return err
 		}
-		if len(page) == 0 {
+		for _, session := range page.List {
+			fmt.Println(session.ID, session.Title, time.UnixMilli(session.UpdatedAt))
+		}
+		if page.NextCursor == "" {
 			return nil
 		}
-		if err := visit(page); err != nil {
+		cursor = page.NextCursor
+	}
+}
+
+func renameSession(manager *ai.Manager, id string) (ai.Session, error) {
+	if err := manager.Rename(id, "发布记录"); err != nil {
+		return ai.Session{}, err
+	}
+	return manager.Session(id)
+}
+```
+
+### 历史翻页
+
+首次查询传 `before=0`，从最近的消息开始读取。每页容量为 1 到 100，每页内的消息按时间正序排列。向前翻页时传上一页的 `NextCursor`，其值为 0 时已经读完。
+
+```go
+func showHistory(manager *ai.Manager, id string) error {
+	var before uint64
+	for {
+		page, err := manager.History(id, before, 20)
+		if err != nil {
 			return err
 		}
-		if len(page) < pageSize {
+		for _, entry := range page.List {
+			fmt.Println(entry.Role, entry.Content)
+		}
+		if page.NextCursor == 0 {
 			return nil
 		}
-		before = page[0].Seq
+		before = page.NextCursor
 	}
 }
 ```
 
-显示聊天窗口时，可将 `visit` 收到的每一页插在已显示消息的前面。新创建或已清空历史的会话返回空页，索引中不存在该 ID 时返回错误。
+### 清空历史与删除会话
 
-## 清空记录或删除会话
+“清空历史”保留会话及标题。“删除会话”同时清理摘要和消息。同一会话正在回复时，这两个操作会返回错误。需要中止时，先取消传给 `Chat` 的上下文并等待它返回。
 
-| 操作 | 删除的数据 | 操作后的用途 |
+```go
+func clearMessages(manager *ai.Manager, id string) error {
+	return manager.ClearHistory(id)
+}
+
+func deleteConversation(manager *ai.Manager, id string) error {
+	return manager.Delete(id)
+}
+```
+
+## 使用业务数据库
+
+已有会话 ID 的业务只需在 `NewManager` 时通过 `Storage` 绑定 repo 的 `Load` 和 `Save`。此后直接调用 `manager.Chat(ctx, id, request)`。省略 `Storage` 并传入 `Directory` 时，管理器使用本地文件。
+
+### 在服务初始化时绑定 repo
+
+这个 SQLite 示例使用 `context`、`database/sql`、`errors` 和 `server/app/util/ai`。调用者传入已经打开的数据库和创建好的模型客户端，将返回的管理器保存在服务中，服务停止时调用 `manager.Close()`。
+
+```go
+type chatRepo struct {
+	db           *sql.DB
+	connectionID string
+}
+
+func openChats(db *sql.DB, client *ai.Client, connectionID string) (*ai.Manager, error) {
+	repo := chatRepo{db: db, connectionID: connectionID}
+	return ai.NewManager(ai.ManagerOptions{
+		Client: client,
+		Storage: &ai.Storage{
+			Load: repo.load,
+			Save: repo.save,
+		},
+	})
+}
+
+func ask(ctx context.Context, manager *ai.Manager, sessionID, question string) (string, error) {
+	return manager.Chat(ctx, sessionID, ai.ChatRequest{Prompt: question})
+}
+```
+
+示例用 `(session_id, connection_id)` 限定同一会话可用的模型上下文。这里每个管理器绑定一个固定的模型连接，服务地址、模型或账户变化时使用新的 `connectionID`。下面两段 repo 方法都使用这张示例表。
+
+```sql
+CREATE TABLE example_chat_turns (
+    id            INTEGER PRIMARY KEY,
+    session_id    TEXT NOT NULL,
+    connection_id TEXT NOT NULL,
+    prompt        TEXT NOT NULL,
+    answer        TEXT NOT NULL,
+    response_id   TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX example_chat_turns_history ON example_chat_turns (session_id, connection_id, id);
+```
+
+### 读取续接状态与历史
+
+`Load` 先取最近一轮的响应 ID。上游需要历史时，`LoadHistory` 才查询最近 16 轮，按时间正序展开成模型可读的消息。`OnExpired` 只清除这次读取的旧值。
+
+```go
+func (r chatRepo) load(ctx context.Context, sessionID string) (ai.Memory, error) {
+	var id int64
+	var previousID string
+	err := r.db.QueryRowContext(ctx, `
+		SELECT id, response_id FROM example_chat_turns
+		WHERE session_id = ? AND connection_id = ? ORDER BY id DESC LIMIT 1`,
+		sessionID, r.connectionID).Scan(&id, &previousID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ai.Memory{}, nil
+	}
+	if err != nil {
+		return ai.Memory{}, err
+	}
+	return ai.Memory{
+		ResponseID: previousID,
+		LoadHistory: func(ctx context.Context) ([]ai.Message, error) {
+			rows, err := r.db.QueryContext(ctx, `
+				SELECT prompt, answer FROM (
+					SELECT id, prompt, answer FROM example_chat_turns
+					WHERE session_id = ? AND connection_id = ? AND id <= ?
+					ORDER BY id DESC LIMIT 16
+				) AS recent ORDER BY id`, sessionID, r.connectionID, id)
+			if err != nil {
+				return nil, err
+			}
+			defer rows.Close()
+			var messages []ai.Message
+			for rows.Next() {
+				var prompt, answer string
+				if err := rows.Scan(&prompt, &answer); err != nil {
+					return nil, err
+				}
+				messages = append(messages, ai.Message{Role: "user", Content: prompt},
+					ai.Message{Role: "assistant", Content: answer})
+			}
+			return messages, rows.Err()
+		},
+		OnExpired: func(ctx context.Context) error {
+			_, err := r.db.ExecContext(ctx, `
+				UPDATE example_chat_turns SET response_id = ''
+				WHERE id = ? AND response_id = ?`, id, previousID)
+			return err
+		},
+	}, nil
+}
+```
+
+### 保存成功回复
+
+模型成功回复后，管理器调用 `Save`。示例用一次写入同时保存提问、最终正文和可续接的响应 ID。保存失败时，`Chat` 同时返回已生成的正文和保存错误，调用方仍可展示这次回答。
+
+```go
+func (r chatRepo) save(ctx context.Context, sessionID, prompt string, reply ai.Response) error {
+	_, err := r.db.ExecContext(ctx, `
+		INSERT INTO example_chat_turns (session_id, connection_id, prompt, answer, response_id)
+		VALUES (?, ?, ?, ?, ?)`, sessionID, r.connectionID, prompt, reply.Text, reply.ResponseID)
+	return err
+}
+```
+
+### 复用现有的会话管理方法
+
+如果业务已经有会话管理接口，可以直接沿用这些接口。若希望通过 `manager.Sessions` 等统一入口调用，将需要的回调在同一次初始化中赋给 `Storage`。管理器调用未配置的操作时会返回错误。
+
+| `ai.Storage` 回调签名 | 绑定后调用示例 | repo 负责的数据 |
 | --- | --- | --- |
-| `m.ClearHistory(id)` | 通用 `Chat` 的消息与模型续接游标 | 已注册会话可用同一 ID 从头聊天，会话摘要和分库中的自定义业务 bucket 均保留。 |
-| `m.ClearSessionData(id)` | 整个会话分库文件，包含消息、游标与业务数据 | 会话摘要仍可在列表中找到。下次访问会话数据时按需重建分库。 |
-| `m.Delete(id)` | 会话索引中的该条摘要及整个分库文件 | 会话从列表中移除，再次查询该 ID 的摘要会返回错误。 |
+| `Create(title string) (ai.Session, error)` | `manager.Create("发布记录")` | 新会话的 ID、标题和创建时间 |
+| `Sessions(cursor string, limit int) (ai.Page[ai.Session, string], error)` | `manager.Sessions("", 20)` | 按最近更新时间倒序取一页，同一时间以 ID 排序 |
+| `Session(id string) (ai.Session, error)` | `manager.Session(id)` | 指定 ID 的会话摘要 |
+| `Rename(id, title string) error` | `manager.Rename(id, "发布说明")` | 会话标题和更新时间 |
+| `History(id string, before uint64, limit int) (ai.Page[ai.Entry, uint64], error)` | `manager.History(id, 0, 20)` | 当前会话中早于游标的一页消息，页内按序号升序 |
+| `ClearHistory(id string) error` | `manager.ClearHistory(id)` | 清除该会话的消息和模型续接状态，保留摘要 |
+| `Delete(id string) error` | `manager.Delete(id)` | 在同一事务内删除会话及其关联消息 |
 
-面板助手的执行记录和审批记录存放在会话业务桶中，因此面板的“清空历史”调用 `ClearSessionData`。独立应用只需清除通用聊天记录时选用 `ClearHistory`，它只清理消息和游标这两个桶。
+例如业务 repo 的列表方法符合上表签名，就可以在创建管理器时写 `Sessions: repo.ListSessions`。首次请求的 `cursor` 为空字符串，`before` 为零。repo 返回的 `Page.NextCursor` 指向下一页，为零值时已读完。分页 SQL 可多取一条判断是否还有下一页。页面展示历史使用 `History`，模型续聊按需读取上下文使用 `Load` 返回的 `Memory.LoadHistory`。
 
-`ClearHistory` 对已注册的空会话可重复调用，对未注册 ID 返回错误。`ClearSessionData` 和 `Delete` 也可重复调用。若当前会话还在回复，调用方先暂停向该 ID 发送新消息，取消本轮上下文并等待 `Chat` 返回，然后执行所选操作。
+### 面板的数据库与分页接口
 
-下面的函数在后台发送一轮消息，将最终回答或错误交给 `finish`。界面把返回的函数绑定到该轮的“清空历史”按钮。用户点击后调用它，检查其返回的错误，再刷新历史。让 `finish` 将完成事件投递给界面并及时返回，因为清理函数会等待本轮工作结束。
+面板复用模型、会话和对话三张表，发送前先创建对话记录，模型返回后更新同一行。
+
+面板接口默认每页 20 条，最多 100 条。首次请求省略游标，响应中 `has_more` 为真时，将 `next_cursor` 原样传给下一次请求。
+
+| 面板接口 | 首次请求示例 | 下一页参数 |
+| --- | --- | --- |
+| `/ai/session/list` | `{"page_size":20,"keyword":"部署"}` | `cursor`，翻页时沿用相同搜索词 |
+| `/ai/chat/history` | `{"session_id":"default","page_size":20}` | `before`，读取同一会话更早的问答 |
+
+## 接入 Eino 工具
+
+以下示例使用 `github.com/cloudwego/eino/adk`、`github.com/cloudwego/eino/callbacks` 和 `github.com/cloudwego/eino/schema`。
+
+### 定义工具并在本地试跑
+
+这个工具从应用启动时传入的版本号读取数据。`Parameters` 的键是必填字符串参数，值是给模型看的参数说明。`Info` 返回工具定义，`InvokableRun` 校验 JSON 参数后调用 `Run`，可以在连接模型前验证实际输出。
 
 ```go
-func startReply(parent context.Context, m *ai.Manager, id, question string, finish func(string, error)) func() error {
-	ctx, cancel := context.WithCancel(parent)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer cancel()
-		answer, err := m.Chat(ctx, id, question)
-		finish(answer, err)
-	}()
-	return func() error {
-		cancel()
-		<-done
-		return m.ClearHistory(id)
+func versionTool(version string) ai.AgentTool {
+	return ai.AgentTool{
+		Name:        "app_version",
+		Description: "查询已安装的面板版本",
+		Parameters:  map[string]string{"component": "组件名称，面板填 panel"},
+		Run: func(ctx context.Context, args map[string]string) (string, error) {
+			if args["component"] != "panel" {
+				return "", fmt.Errorf("未知组件 %q", args["component"])
+			}
+			return version, nil
+		},
 	}
 }
+
+func tryVersionTool(ctx context.Context) (string, error) {
+	t := versionTool("1.2.3")
+	info, err := t.Info(ctx)
+	if err != nil {
+		return "", err
+	}
+	value, err := t.InvokableRun(ctx, `{"component":"panel"}`)
+	if err != nil {
+		return "", err
+	}
+	return info.Name + " = " + value, nil // app_version = 1.2.3
+}
 ```
 
-## 扩展本轮上下文
+### 在对话中调用工具
 
-调用方可以注册命名能力，例如让模型知道应用的发行版本。回调接收本轮的会话 ID 和提问，可根据 `ctx` 取消工作。需要它的那次请求通过 `Capabilities` 点名调用。
+把工具放进 `Tools` 即可启用 Eino ADK。它也接受实现 Eino `tool.BaseTool` 的已有工具。本地会话用 `ChatRequest.Tools` 传入同一份工具列表。
 
 ```go
-err := m.Register("release", func(_ context.Context, _, _ string) (string, error) {
-	return "当前发布版本为 " + version, nil
-})
-if err != nil {
-	return "", err
+func askVersion(ctx context.Context, client *ai.Client, version string) (ai.Response, error) {
+	return client.Chat(ctx, ai.Request{
+		Prompt: "请查询面板当前安装的版本号。",
+		Tools:  []ai.Tool{versionTool(version)},
+	})
 }
-return m.Chat(ctx, session.ID, "当前发布的是什么版本？", ai.ChatOptions{
-	Capabilities: []string{"release"},
-})
 ```
 
-业务共享数据通过 `ViewData` 和 `UpdateData` 访问。会话专属数据使用 `ViewSessionData(id, fn)` 和 `UpdateSessionData(id, fn)`。回调中直接使用传入的 `tx` 完成读写，避免嵌套调用存储方法。会话管理器占用以 NUL 字节开头的 `ai/` 桶。
+### 结构化参数与流式工具
+
+`NewTool` 根据 Go 类型生成工具参数，自动解析 JSON 并把返回值交给模型。下例中业务方法直接接收整数。调用方也可以单独使用工具的 `Info`、`InvokableRun` 测试定义和执行结果。
+
+```go
+type releaseQuery struct {
+	Limit int `json:"limit" jsonschema:"description=返回版本数"`
+}
+
+func releaseManager(client *ai.Client, directory string) (*ai.Manager, error) {
+	t, err := ai.NewTool("list_releases", "列出最近的版本", func(ctx context.Context, q releaseQuery) ([]string, error) {
+		if q.Limit < 1 {
+			return nil, errors.New("返回版本数须为正数")
+		}
+		versions := []string{"2.1", "2.0", "1.9"}
+		return versions[:min(len(versions), q.Limit)], nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ai.NewManager(ai.ManagerOptions{Client: client, Directory: directory, Tools: []ai.Tool{t}})
+}
+```
+
+`ManagerOptions.Tools` 在每一轮可用，`ChatRequest.Tools` 可追加仅供本轮使用的工具。名称必须唯一。`NewStreamTool` 接收返回 Eino 流的函数，独立调用时关闭 reader 即可释放资源。
+
+```go
+func firstReleaseNote(ctx context.Context) (string, error) {
+	t, err := ai.NewStreamTool("release_notes", "分段读取发布说明", func(ctx context.Context, q releaseQuery) (*schema.StreamReader[string], error) {
+		notes := []string{"新增版本筛选", "支持查询历史"}
+		return schema.StreamReaderFromArray(notes[:max(0, min(len(notes), q.Limit))]), nil
+	})
+	if err != nil {
+		return "", err
+	}
+	reader, err := t.StreamableRun(ctx, `{"limit":2}`)
+	if err != nil {
+		return "", err
+	}
+	defer reader.Close()
+	return reader.Recv()
+}
+```
+
+### 注册技能
+
+`ManagerOptions.Skills` 接受 Eino 的 `skill.Backend`。它通过 `List` 提供名称和用途，模型选择技能后通过 `Get` 取回正文。`skill` 是注册技能后占用的工具名。业务可以将这两个方法接到自己的数据库，也可以用 Eino 读取已有文件系统中的 `skills/<名称>/SKILL.md`。
+
+例如 `skills/release-notes/SKILL.md` 可以写成：
+
+```markdown
+---
+name: release-notes
+description: 根据版本变动撰写用户可读的发布说明
+---
+按版本号从新到旧排列，每个版本用一句话说明对用户的影响。
+```
+
+下面的 `filesystem` 和 `skill` 分别来自 `github.com/cloudwego/eino/adk/filesystem` 和 `github.com/cloudwego/eino/adk/middlewares/skill`。这里注册的是在当前会话中使用的技能。也可以在一次独立请求中设置 `ai.Request{Skills: backend, Prompt: question}`。
+
+```go
+func releaseAssistant(ctx context.Context, client *ai.Client, directory string, files filesystem.Backend) (*ai.Manager, error) {
+	backend, err := skill.NewBackendFromFilesystem(ctx, &skill.BackendFromFilesystemConfig{
+		Backend: files,
+		BaseDir: "/skills",
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ai.NewManager(ai.ManagerOptions{
+		Client:    client,
+		Directory: directory,
+		Skills:    backend,
+	})
+}
+```
+
+### 传入 Eino 运行选项
+
+`RunOptions` 传给 Eino Runner。下例指定回调处理器，使业务可以接收运行事件。仅需要走 ADK 时，可以单独设置 `UseAgent: true`。传入工具或运行选项也会自动启用 ADK。
+
+```go
+func askWithEvents(ctx context.Context, client *ai.Client, handler callbacks.Handler) (ai.Response, error) {
+	req := ai.Request{Prompt: "用一句话介绍面板的作用。", UseAgent: true}
+	if handler != nil {
+		req.RunOptions = []adk.AgentRunOption{adk.WithCallbacks(handler)}
+	}
+	return client.Chat(ctx, req)
+}
+```
+
+### 直接使用原生模型
+
+`AgentModel` 返回 Eino 的 `model.AgenticModel`。模型名传空字符串使用客户端配置中的默认值。下例直接调用 `Generate`，调用方也可以把返回的模型传给自己的 Eino Agent 或 Graph。
+
+```go
+func askNative(ctx context.Context, client *ai.Client, question string) (*schema.AgenticMessage, error) {
+	model, err := client.AgentModel(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	return model.Generate(ctx, []*schema.AgenticMessage{schema.UserAgenticMessage(question)})
+}
+```

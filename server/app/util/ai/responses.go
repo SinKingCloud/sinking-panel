@@ -210,19 +210,21 @@ func (c *Client) responses(ctx context.Context, model, instructions, previousID 
 func (s responseStream) responses(previousID string) (string, string, error) {
 	var content strings.Builder
 	commentary := make(map[int]bool)
+	type responseEvent struct {
+		Type        string
+		Delta       string
+		OutputIndex int `json:"output_index"`
+		Item        struct{ Phase string }
+		Response    storedResponse
+		Error       *responseProblem
+		responseProblem
+	}
+	var e responseEvent
 	for data, err := range s.events() {
 		if err != nil {
 			return "", "", err
 		}
-		var e struct {
-			Type        string
-			Delta       string
-			OutputIndex int `json:"output_index"`
-			Item        struct{ Phase string }
-			Response    storedResponse
-			Error       *responseProblem
-			responseProblem
-		}
+		e = responseEvent{}
 		if string(data) == "[DONE]" {
 			break
 		}

@@ -1,14 +1,16 @@
 package ai
 
 import (
-	"cmp"
+	"bytes"
+	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"os"
 	"slices"
-	"strings"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -16,48 +18,16 @@ import (
 
 const (
 	sessionBucket = "\x00ai/sessions"
+	orderBucket   = "\x00ai/session-order"
 	messageBucket = "\x00ai/messages"
 	cursorBucket  = "\x00ai/cursor"
 )
 
-// Session 是会话列表摘要，时间为 Unix 毫秒。
-type Session struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	CreatedAt int64  `json:"created_at"`
-	UpdatedAt int64  `json:"updated_at"`
-}
-
-// Entry 是一条已完成对话的消息，Seq 可作为 History 的分页游标。
-type Entry struct {
-	Seq uint64 `json:"seq"`
-	Message
-}
-
-type modelCursor struct {
-	Provider     string `json:"provider,omitempty"`
-	Endpoint     string `json:"endpoint,omitempty"`
-	Model        string `json:"model,omitempty"`
-	ResponseID   string `json:"response_id,omitempty"`
-	ContextStart uint64 `json:"context_start,omitempty"`
-}
-
-// ViewData 读取索引文件中的共享状态。回调期间请直接使用 tx。
-func (m *Manager) ViewData(fn func(*bolt.Tx) error) error {
-	return m.transaction("", false, fn)
-}
-
-// UpdateData 更新索引文件中的共享状态。带 NUL 前缀的 ai/ 桶由管理器维护。
-func (m *Manager) UpdateData(fn func(*bolt.Tx) error) error {
-	return m.transaction("", true, fn)
-}
-
-// Create 创建独立会话。会话摘要与消息分开存放，列出会话时无需扫描消息。
-func (m *Manager) Create(title string) (Session, error) {
+// create 创建独立会话。会话摘要与消息分开存放，列出会话时无需扫描消息。
+func (m *localStorage) create(title string) (Session, error) {
 	now := time.Now().UnixMilli()
-	record := Session{ID: rand.Text(), CreatedAt: now, UpdatedAt: now}
-	record.setTitle(title)
-	err := m.UpdateData(func(tx *bolt.Tx) error {
+	record := Session{ID: rand.Text(), Title: title, CreatedAt: now, UpdatedAt: now}
+	err := m.indexStore(true, func(tx *bolt.Tx) error {
 		sessions, err := tx.CreateBucketIfNotExists([]byte(sessionBucket))
 		if err != nil {
 			return err
@@ -73,44 +43,62 @@ func (m *Manager) Create(title string) (Session, error) {
 	return record, nil
 }
 
-// Sessions 返回全部会话摘要，最近更新的排在前面。
-func (m *Manager) Sessions() ([]Session, error) {
-	list := []Session{}
-	err := m.ViewData(func(tx *bolt.Tx) error {
-		sessions := tx.Bucket([]byte(sessionBucket))
-		if sessions == nil {
-			return nil
+// sessions 只读取当前页，游标指向上一页的最后一个排序键。
+func (m *localStorage) sessions(cursor string, limit int) (Page[Session, string], error) {
+	page := Page[Session, string]{List: []Session{}}
+	var after []byte
+	if cursor != "" {
+		if len(cursor) > base64.RawURLEncoding.EncodedLen(8+128) {
+			return page, errors.New("会话分页游标无效")
 		}
-		return sessions.ForEach(func(_, data []byte) error {
+		key, err := base64.RawURLEncoding.DecodeString(cursor)
+		if err != nil || len(key) <= 8 {
+			return page, errors.New("会话分页游标无效")
+		}
+		if _, err := m.sessionPath(string(key[8:])); err != nil {
+			return page, errors.New("会话分页游标无效")
+		}
+		after = key
+	}
+	err := m.indexStore(false, func(tx *bolt.Tx) error {
+		sessions := tx.Bucket([]byte(sessionBucket))
+		c := tx.Bucket([]byte(orderBucket)).Cursor()
+		key, _ := c.Seek(after)
+		if after != nil && bytes.Equal(key, after) {
+			key, _ = c.Next()
+		}
+		for key != nil {
 			var s Session
-			if err := json.Unmarshal(data, &s); err != nil {
+			if err := s.load(sessions, key[8:]); err != nil {
 				return err
 			}
-			list = append(list, s)
-			return nil
-		})
-	})
-	slices.SortFunc(list, func(a, b Session) int {
-		if diff := cmp.Compare(b.UpdatedAt, a.UpdatedAt); diff != 0 {
-			return diff
+			page.List = append(page.List, s)
+			last := key
+			key, _ = c.Next()
+			if len(page.List) == limit {
+				if key != nil {
+					page.NextCursor = base64.RawURLEncoding.EncodeToString(last)
+				}
+				break
+			}
 		}
-		return cmp.Compare(a.ID, b.ID)
+		return nil
 	})
-	return list, err
+	return page, err
 }
 
-// Session 按 ID 读取会话摘要。
-func (m *Manager) Session(id string) (Session, error) {
+// session 按 ID 读取会话摘要。
+func (m *localStorage) session(id string) (Session, error) {
 	var record Session
-	err := m.ViewData(func(tx *bolt.Tx) error {
-		return record.load(tx.Bucket([]byte(sessionBucket)), id)
+	err := m.indexStore(false, func(tx *bolt.Tx) error {
+		return record.load(tx.Bucket([]byte(sessionBucket)), []byte(id))
 	})
 	return record, err
 }
 
-func (r *Session) load(sessions *bolt.Bucket, id string) error {
+func (r *Session) load(sessions *bolt.Bucket, id []byte) error {
 	if sessions != nil {
-		if data := sessions.Get([]byte(id)); data != nil {
+		if data := sessions.Get(id); data != nil {
 			return json.Unmarshal(data, r)
 		}
 	}
@@ -122,51 +110,41 @@ func (r *Session) save(sessions *bolt.Bucket) error {
 	if err != nil {
 		return err
 	}
-	return sessions.Put([]byte(r.ID), data)
-}
-
-// Touch 更新会话活动时间，未命名时使用传入的标题。
-func (m *Manager) Touch(id, title string) error {
-	return m.updateTitle(id, title, false)
-}
-
-// Rename 修改会话标题并更新活动时间，最多保留 80 个字符。
-func (m *Manager) Rename(id, title string) error {
-	if strings.TrimSpace(title) == "" {
-		return errors.New("会话名称不能为空")
+	if err := sessions.Put([]byte(r.ID), data); err != nil {
+		return err
 	}
-	return m.updateTitle(id, title, true)
+	return sessions.Tx().Bucket([]byte(orderBucket)).Put(r.orderKey(), nil)
 }
 
-func (m *Manager) updateTitle(id, title string, overwrite bool) error {
-	return m.UpdateData(func(tx *bolt.Tx) error {
+// 时间倒序、ID 升序，保证同一毫秒更新的多个会话也有确定的分页顺序。
+func (r *Session) orderKey() []byte {
+	key := make([]byte, 8+len(r.ID))
+	binary.BigEndian.PutUint64(key, ^uint64(r.UpdatedAt))
+	copy(key[8:], r.ID)
+	return key
+}
+
+func (m *localStorage) updateTitle(id, title string, overwrite bool) error {
+	return m.indexStore(true, func(tx *bolt.Tx) error {
 		sessions := tx.Bucket([]byte(sessionBucket))
 		var record Session
-		if err := record.load(sessions, id); err != nil {
+		if err := record.load(sessions, []byte(id)); err != nil {
 			return err
 		}
-		if overwrite || record.Title == "" {
-			record.setTitle(title)
+		if err := tx.Bucket([]byte(orderBucket)).Delete(record.orderKey()); err != nil {
+			return err
+		}
+		if overwrite {
+			record.Title = title
+		} else if record.Title == "" {
+			record.Title = sessionTitle(title)
 		}
 		record.UpdatedAt = time.Now().UnixMilli()
 		return record.save(sessions)
 	})
 }
 
-func (s *Session) setTitle(text string) {
-	text = strings.TrimSpace(text)
-	count := 0
-	for pos := range text {
-		if count == 80 {
-			text = text[:pos]
-			break
-		}
-		count++
-	}
-	s.Title = strings.Clone(text)
-}
-
-func (c *modelCursor) load(tx *bolt.Tx) error {
+func (c *sessionCursor) load(tx *bolt.Tx) error {
 	if b := tx.Bucket([]byte(cursorBucket)); b != nil {
 		if data := b.Get([]byte("model")); data != nil {
 			return json.Unmarshal(data, c)
@@ -175,7 +153,7 @@ func (c *modelCursor) load(tx *bolt.Tx) error {
 	return nil
 }
 
-func (c *modelCursor) save(tx *bolt.Tx) error {
+func (c *sessionCursor) save(tx *bolt.Tx) error {
 	b, err := tx.CreateBucketIfNotExists([]byte(cursorBucket))
 	if err != nil {
 		return err
@@ -187,33 +165,12 @@ func (c *modelCursor) save(tx *bolt.Tx) error {
 	return b.Put([]byte("model"), data)
 }
 
-// History 以时间正序返回 before 之前的消息。before 为 0 时读取最新页。
-func (m *Manager) History(id string, before uint64, limit int) ([]Entry, error) {
-	if limit < 1 || limit > 100 {
-		return nil, errors.New("分页容量应在 1 至 100 之间")
-	}
-	m.sessionMu.RLock()
-	defer m.sessionMu.RUnlock()
-	if _, err := m.Session(id); err != nil {
-		return nil, err
-	}
-	return m.history(id, 0, before, limit)
-}
-
-// ClearHistory 清空 Chat 的消息和续接游标，保留会话摘要和业务自定义的桶。
-func (m *Manager) ClearHistory(id string) error {
-	m.sessionMu.Lock()
-	defer m.sessionMu.Unlock()
-	if _, err := m.Session(id); err != nil {
+// clearHistory 清空 Chat 的消息和续接游标，保留会话摘要和业务自定义的桶。
+func (m *localStorage) clearHistory(id string) error {
+	if _, err := m.session(id); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	active := m.active[id] != nil
-	m.mu.Unlock()
-	if active {
-		return errors.New("会话正在回复，请结束后再操作")
-	}
-	return m.existingSessionStore(id, true, func(tx *bolt.Tx) error {
+	return m.sessionStore(id, updateSession, func(tx *bolt.Tx) error {
 		for _, name := range []string{messageBucket, cursorBucket} {
 			if err := tx.DeleteBucket([]byte(name)); err != nil && !errors.Is(err, bolt.ErrBucketNotFound) {
 				return err
@@ -223,64 +180,60 @@ func (m *Manager) ClearHistory(id string) error {
 	})
 }
 
-// 调用方已读取索引，并通过 sessionMu 或正在进行的 Chat 排除分库删除。
-func (m *Manager) existingSessionStore(id string, write bool, fn func(*bolt.Tx) error) error {
-	path, err := m.sessionPath(id)
-	if err != nil {
-		return err
+func (m *localStorage) history(id string, before uint64, limit int) (Page[Entry, uint64], error) {
+	if _, err := m.session(id); err != nil {
+		return Page[Entry, uint64]{List: []Entry{}}, err
 	}
-	if _, err := os.Stat(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil // 只有索引的会话尚无消息或游标。
-		}
-		return err
-	}
-	return m.sessionStore(id, write, fn)
+	return m.readHistory(id, 0, before, limit)
 }
 
-func (m *Manager) history(id string, start, before uint64, limit int) ([]Entry, error) {
-	entries := []Entry{}
-	err := m.existingSessionStore(id, false, func(tx *bolt.Tx) error {
+func (m *localStorage) readHistory(id string, start, before uint64, limit int) (Page[Entry, uint64], error) {
+	page := Page[Entry, uint64]{List: []Entry{}}
+	err := m.sessionStore(id, readSession, func(tx *bolt.Tx) error {
 		messages := tx.Bucket([]byte(messageBucket))
 		if messages == nil {
 			return nil
 		}
-		entries = make([]Entry, 0, min(uint64(limit), messages.Sequence()))
+		page.List = make([]Entry, 0, min(uint64(limit), messages.Sequence()))
 		c := messages.Cursor()
 		key, raw := c.Last()
 		if before != 0 && key != nil && binary.BigEndian.Uint64(key) >= before {
 			c.Seek(binary.BigEndian.AppendUint64(nil, before))
 			key, raw = c.Prev()
 		}
-		for key != nil && len(entries) < limit {
+		for key != nil {
 			seq := binary.BigEndian.Uint64(key)
 			if seq < start {
+				break
+			}
+			if len(page.List) == limit {
+				page.NextCursor = page.List[limit-1].Seq
 				break
 			}
 			entry := Entry{Seq: seq}
 			if err := json.Unmarshal(raw, &entry.Message); err != nil {
 				return err
 			}
-			entries = append(entries, entry)
+			page.List = append(page.List, entry)
 			key, raw = c.Prev()
 		}
 		return nil
 	})
-	slices.Reverse(entries)
-	return entries, err
+	slices.Reverse(page.List)
+	return page, err
 }
 
-// appendTurn 将两条消息和模型续接游标放入同一事务，失败时整轮回滚。
-func (m *Manager) appendTurn(id string, cursor modelCursor, config Config, prompt string, result Response) error {
-	return m.sessionStore(id, true, func(tx *bolt.Tx) error {
+// append 将两条消息和模型续接游标放入同一事务，失败时整轮回滚。
+func (m *localStorage) append(id, prompt, answer string, cursor sessionCursor) error {
+	return m.sessionStore(id, writeSession, func(tx *bolt.Tx) error {
 		messages, err := tx.CreateBucketIfNotExists([]byte(messageBucket))
 		if err != nil {
 			return err
 		}
-		if cursor.Endpoint != config.BaseURL || cursor.Provider != config.Provider {
+		if cursor.ContextStart == 0 {
 			cursor.ContextStart = messages.Sequence() + 1
 		}
-		for _, message := range []Message{{Role: "user", Content: prompt}, {Role: "assistant", Content: result.Text}} {
+		for _, message := range []Message{{Role: "user", Content: prompt}, {Role: "assistant", Content: answer}} {
 			data, err := json.Marshal(message)
 			if err != nil {
 				return err
@@ -293,7 +246,73 @@ func (m *Manager) appendTurn(id string, cursor modelCursor, config Config, promp
 				return err
 			}
 		}
-		cursor.Provider, cursor.Endpoint, cursor.Model, cursor.ResponseID = config.Provider, config.BaseURL, config.Model, result.ID
 		return cursor.save(tx)
 	})
+}
+
+// localChat 用模型服务和凭据划定本轮可读取的历史，存储游标由本地实现管理。
+func (m *Manager) localChat(ctx context.Context, id string, client *Client, model string) (Memory, func(context.Context, string, string, Response) error, error) {
+	withFile := func(ctx context.Context, fn func(*localStorage) error) error {
+		return m.withStorage(func(_ *Storage) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return fn(m.local)
+		})
+	}
+	var cursor sessionCursor
+	if err := withFile(ctx, func(s *localStorage) error {
+		if _, err := s.session(id); err != nil {
+			return err
+		}
+		return s.sessionStore(id, readSession, cursor.load)
+	}); err != nil {
+		return Memory{}, nil, err
+	}
+	config := client.config
+	credential := sha256.Sum256([]byte(config.APIKey))
+	credentialID := hex.EncodeToString(credential[:])
+	sameAccount := cursor.Endpoint == config.BaseURL && cursor.Provider == config.Provider && cursor.CredentialID == credentialID
+	var memory Memory
+	if sameAccount {
+		memory.LoadHistory = func(ctx context.Context) ([]Message, error) {
+			var messages []Message
+			err := withFile(ctx, func(s *localStorage) error {
+				page, err := s.readHistory(id, cursor.ContextStart, 0, 32)
+				if err != nil {
+					return err
+				}
+				messages = make([]Message, 0, len(page.List))
+				for _, entry := range page.List {
+					messages = append(messages, entry.Message)
+				}
+				return nil
+			})
+			return messages, err
+		}
+		if cursor.Model == model && cursor.ResponseID != "" {
+			memory.ResponseID = cursor.ResponseID
+			memory.OnExpired = func(ctx context.Context) error {
+				expired := cursor
+				expired.ResponseID = ""
+				return withFile(ctx, func(s *localStorage) error { return s.sessionStore(id, writeSession, expired.save) })
+			}
+		}
+	} else {
+		cursor.ContextStart = 0
+	}
+	save := func(ctx context.Context, id, prompt string, reply Response) error {
+		cursor.Provider = config.Provider
+		cursor.Endpoint = config.BaseURL
+		cursor.Model = model
+		cursor.CredentialID = credentialID
+		cursor.ResponseID = reply.ResponseID
+		return withFile(ctx, func(s *localStorage) error {
+			if err := s.updateTitle(id, prompt, false); err != nil {
+				return err
+			}
+			return s.append(id, prompt, reply.Text, cursor)
+		})
+	}
+	return memory, save, nil
 }

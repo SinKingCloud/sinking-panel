@@ -24,9 +24,25 @@ func (p responseProblem) streamUnsupported() bool {
 func (c *Client) postStream(ctx context.Context, path string, payload map[string]any) (*modelResponse, error) {
 	payload["stream"] = true
 	for {
-		resp, err := c.post(ctx, path, payload)
-		if err != nil || resp.StatusCode == http.StatusOK {
-			return resp, err
+		requestBody, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint.JoinPath(path).String(), bytes.NewReader(requestBody))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		c.authorize(req)
+		resp, err := c.http.Do(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, errors.New("模型请求失败，请检查模型地址和网络连接")
+		}
+		if resp.StatusCode == http.StatusOK {
+			return &modelResponse{resp}, nil
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 8192))
 		resp.Body.Close()
@@ -46,32 +62,11 @@ func (c *Client) postStream(ctx context.Context, path string, payload map[string
 				return nil, err
 			}
 		}
-		if resp.StatusCode == http.StatusNotFound && c.config.Provider != "anthropic" {
+		if resp.StatusCode == http.StatusNotFound && c.config.Provider != Anthropic {
 			return nil, fmt.Errorf("模型服务返回 HTTP 404，请检查模型 %q 是否可用，以及 Base URL 是否正确", payload["model"])
 		}
 		return nil, problem.httpError(resp.StatusCode)
 	}
-}
-
-func (c *Client) post(ctx context.Context, path string, payload any) (*modelResponse, error) {
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint.JoinPath(path).String(), bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	c.authorize(req)
-	resp, err := c.http.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, errors.New("模型请求失败，请检查模型地址和网络连接")
-	}
-	return &modelResponse{resp}, nil
 }
 
 func (r *modelResponse) stream(onText func(string)) *responseStream {
